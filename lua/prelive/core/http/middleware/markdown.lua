@@ -49,13 +49,31 @@ end
 --- Serves `.md`/`.markdown` files (and directory `README.md` when `index.html` is absent)
 --- with `?fragment=1` (DOM patch), `?raw=1` (raw source), `ETag`/304, `HEAD`, and strict CSP.
 --- @param path string
---- @param rootdir string
+--- @param rootdir string | fun(): string
 --- @param opts prelive.http.middleware.MarkdownOpts
 --- @return prelive.http.MiddlewareHandler
 return function(path, rootdir, opts)
-  local real_root = util.normalize_dir(vim.uv.fs_realpath(vim.fs.normalize(rootdir)) or rootdir)
+  local static_real_root = type(rootdir) == "string"
+      and util.normalize_dir(vim.uv.fs_realpath(vim.fs.normalize(rootdir)) or rootdir)
+    or nil
+  local cached_raw_root, cached_real_root
   local follow_symlinks = opts.follow_symlinks == true
   local extensions = opts.extensions or { "md", "markdown", "mkd" }
+
+  local function get_real_root()
+    if static_real_root then
+      return static_real_root
+    end
+    local raw = rootdir()
+    if type(raw) ~= "string" or raw == "" then
+      return nil
+    end
+    if raw ~= cached_raw_root then
+      cached_raw_root = raw
+      cached_real_root = util.normalize_dir(vim.uv.fs_realpath(vim.fs.normalize(raw)) or raw)
+    end
+    return cached_real_root
+  end
 
   --- @async
   return function(req, res, donext)
@@ -65,6 +83,12 @@ return function(path, rootdir, opts)
     end
 
     if not vim.startswith(req.path, path) then
+      donext(req, res)
+      return
+    end
+
+    local real_root = get_real_root()
+    if not real_root then
       donext(req, res)
       return
     end

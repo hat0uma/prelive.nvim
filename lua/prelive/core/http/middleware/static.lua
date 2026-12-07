@@ -280,17 +280,37 @@ end
 
 --- A middleware that serves static files safely and efficiently.
 --- @param path string
---- @param rootdir string
+--- @param rootdir string | fun(): string
 --- @param prewrite? prelive.http.middleware.static_prewrite
 --- @param opts? { follow_symlinks?: boolean }
 --- @return prelive.http.MiddlewareHandler
 return function(path, rootdir, prewrite, opts)
   util.validate("path", path, "string", false)
-  util.validate("rootdir", rootdir, "string", false)
+  util.validate("rootdir", rootdir, function(v)
+    return type(v) == "string" or type(v) == "function"
+  end, false, "string or function")
   util.validate("prewrite", prewrite, "function", true, "prelive.http.middleware.static_prewrite")
 
-  local real_root = util.normalize_dir(vim.uv.fs_realpath(vim.fs.normalize(rootdir)) or rootdir)
+  local static_real_root = type(rootdir) == "string"
+      and util.normalize_dir(vim.uv.fs_realpath(vim.fs.normalize(rootdir)) or rootdir)
+    or nil
+  local cached_raw_root, cached_real_root
   local follow_symlinks = opts and opts.follow_symlinks == true or false
+
+  local function get_real_root()
+    if static_real_root then
+      return static_real_root
+    end
+    local raw = rootdir()
+    if type(raw) ~= "string" or raw == "" then
+      return nil
+    end
+    if raw ~= cached_raw_root then
+      cached_raw_root = raw
+      cached_real_root = util.normalize_dir(vim.uv.fs_realpath(vim.fs.normalize(raw)) or raw)
+    end
+    return cached_real_root
+  end
 
   --- @async
   return function(req, res, donext)
@@ -298,7 +318,12 @@ return function(path, rootdir, prewrite, opts)
       res.headers:set("Allow", "GET, HEAD")
       res:write_header(status.METHOD_NOT_ALLOWED)
     else
-      serve_static(path, real_root, prewrite, follow_symlinks, req, res)
+      local real_root = get_real_root()
+      if not real_root then
+        res:write_header(status.NOT_FOUND)
+      else
+        serve_static(path, real_root, prewrite, follow_symlinks, req, res)
+      end
     end
 
     if not res:header_written() then
