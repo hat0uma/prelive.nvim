@@ -96,6 +96,10 @@ M.defaults = {
     --- Synchronize browser scroll position with Neovim cursor line.
     --- @type boolean
     sync_scroll = true,
+
+    --- Enable offline Tree-sitter syntax highlighting for fenced code blocks.
+    --- @type boolean
+    highlight = true,
   },
 
   --- @class prelive.Config.Security

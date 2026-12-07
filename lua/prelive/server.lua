@@ -113,6 +113,7 @@ function PreLiveServer:new(host, port, opts)
     allow_raw_html = false,
     allow_remote_images = true,
     sync_scroll = true,
+    highlight = true,
   }
   local sec_opts = (is_full_config and opts.security) or {
     allow_remote = false,

@@ -46,6 +46,20 @@ local CSS = [==[
   --cursor-flash: rgba(9, 105, 218, 0.10);
   --status-bg: rgba(255, 255, 255, 0.92);
   --status-shadow: 0 2px 10px rgba(31, 35, 40, 0.12);
+  --hl-comment: #6e7781;
+  --hl-keyword: #cf222e;
+  --hl-string: #0a3069;
+  --hl-number: #0550ae;
+  --hl-constant: #0550ae;
+  --hl-function: #8250df;
+  --hl-type: #953800;
+  --hl-property: #0550ae;
+  --hl-operator: #cf222e;
+  --hl-tag: #116329;
+  --hl-attr: #0550ae;
+  --hl-added: #116329;
+  --hl-deleted: #82071e;
+  --hl-macro: #953800;
   --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans",
     "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", Meiryo,
     Helvetica, Arial, sans-serif;
@@ -69,6 +83,34 @@ local CSS = [==[
     --cursor-flash: rgba(68, 147, 248, 0.16);
     --status-bg: rgba(22, 27, 34, 0.92);
     --status-shadow: 0 2px 12px rgba(0, 0, 0, 0.45);
+  --hl-comment: #8b949e;
+  --hl-keyword: #ff7b72;
+  --hl-string: #a5d6ff;
+  --hl-number: #79c0ff;
+  --hl-constant: #79c0ff;
+  --hl-function: #d2a8ff;
+  --hl-type: #ffa657;
+  --hl-property: #79c0ff;
+  --hl-operator: #ff7b72;
+  --hl-tag: #7ee787;
+  --hl-attr: #79c0ff;
+  --hl-added: #7ee787;
+  --hl-deleted: #ffa198;
+  --hl-macro: #ffa657;
+    --hl-comment: #8b949e;
+    --hl-keyword: #ff7b72;
+    --hl-string: #a5d6ff;
+    --hl-number: #79c0ff;
+    --hl-constant: #79c0ff;
+    --hl-function: #d2a8ff;
+    --hl-type: #ffa657;
+    --hl-property: #79c0ff;
+    --hl-operator: #ff7b72;
+    --hl-tag: #7ee787;
+    --hl-attr: #79c0ff;
+    --hl-added: #7ee787;
+    --hl-deleted: #ffa198;
+    --hl-macro: #ffa657;
   }
 }
 
@@ -194,6 +236,22 @@ body { margin: 0; padding: 0; min-height: 100vh; }
   border: 0;
   white-space: pre;
 }
+
+/* Tree-sitter offline syntax highlight tokens */
+.markdown-body .hl-comment { color: var(--hl-comment); font-style: italic; }
+.markdown-body .hl-keyword { color: var(--hl-keyword); }
+.markdown-body .hl-string { color: var(--hl-string); }
+.markdown-body .hl-number { color: var(--hl-number); }
+.markdown-body .hl-constant { color: var(--hl-constant); }
+.markdown-body .hl-function { color: var(--hl-function); }
+.markdown-body .hl-type { color: var(--hl-type); }
+.markdown-body .hl-property { color: var(--hl-property); }
+.markdown-body .hl-operator { color: var(--hl-operator); }
+.markdown-body .hl-tag { color: var(--hl-tag); }
+.markdown-body .hl-attr { color: var(--hl-attr); }
+.markdown-body .hl-added { color: var(--hl-added); }
+.markdown-body .hl-deleted { color: var(--hl-deleted); }
+.markdown-body .hl-macro { color: var(--hl-macro); }
 
 .markdown-body table {
   border-spacing: 0;

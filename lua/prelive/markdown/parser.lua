@@ -20,6 +20,7 @@ local has_bit, bit = pcall(require, "bit")
 --- @field heading_ids? boolean Emit unique slug `id` attributes on headings (default: true).
 --- @field allow_data_images? boolean Allow `data:image/(png|jpeg|jpg|gif|webp|avif);base64,...` in `<img>` (default: false).
 --- @field max_nesting_depth? integer Maximum recursion depth (default: 32).
+--- @field highlight_code? fun(code: string, lang: string): string? Optional syntax highlighter returning safe HTML.
 
 M.DEFAULT_OPTIONS = {
   allow_html = false,
@@ -80,6 +81,7 @@ local function normalize_options(opts)
     heading_ids = opts.heading_ids ~= false,
     allow_data_images = opts.allow_data_images == true,
     max_nesting_depth = opts.max_nesting_depth or d.max_nesting_depth,
+    highlight_code = opts.highlight_code,
   }
 end
 
@@ -990,7 +992,7 @@ local function parse_blocks(lines, line_offset, opts, state, depth)
           end
         end
         cn = cn + 1
-        code_lines[cn] = escape_html(cl)
+        code_lines[cn] = cl
         i = i + 1
       end
       emit("<pre" .. line_attr(src_line, opts) .. ">")
@@ -1000,7 +1002,15 @@ local function parse_blocks(lines, line_offset, opts, state, depth)
         emit("<code>")
       end
       if cn > 0 then
-        emit(t_concat(code_lines, "\n") .. "\n")
+        local raw_code = t_concat(code_lines, "\n")
+        local highlighted = nil
+        if lang and opts.highlight_code then
+          local ok_hl, hl_res = pcall(opts.highlight_code, raw_code, lang)
+          if ok_hl and type(hl_res) == "string" then
+            highlighted = hl_res
+          end
+        end
+        emit((highlighted or escape_html(raw_code)) .. "\n")
       end
       emit("</code></pre>\n")
 

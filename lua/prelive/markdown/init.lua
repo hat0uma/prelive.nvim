@@ -1,3 +1,4 @@
+local highlight = require("prelive.markdown.highlight")
 local parser = require("prelive.markdown.parser")
 local template = require("prelive.markdown.template")
 local util = require("prelive.util")
@@ -107,6 +108,7 @@ function MarkdownService:new(opts)
       allow_raw_html = false,
       allow_remote_images = true,
       sync_scroll = true,
+      highlight = true,
     },
     _buffers = {},
     _cache = {},
@@ -334,6 +336,7 @@ function MarkdownService:create_provider(get_generation)
         allow_html = self._opts.allow_raw_html == true,
         source_line = true,
         heading_ids = true,
+        highlight_code = self._opts.highlight ~= false and highlight.highlight_async or nil,
       })
       rendered = rewrite_root_relative_urls(rendered, ctx.path_prefix)
       cached = {
