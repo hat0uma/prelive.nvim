@@ -18,16 +18,173 @@ local RELOAD_JS_BODY = [==[
 (() => {
   "use strict";
   const script = document.currentScript;
-  const dirId = script && script.dataset ? script.dataset.dirId : "";
-  const initGen = script && script.dataset ? script.dataset.gen || "0" : "0";
+  const dataset = script && script.dataset ? script.dataset : {};
+  const dirId = dataset.dirId || "";
+  const initGen = dataset.gen || "0";
+  const reloadMode = dataset.reloadMode === "morph" ? "morph" : "full";
+  const morphSelector = dataset.morphSelector || "body";
   if (!dirId) return;
 
   let es = null;
   let retryDelay = 500;
   let stopped = false;
+  let isFetching = false;
+  let pendingUpdate = false;
+  let rafApplyId = 0;
 
   function closeES() {
     if (es) { es.close(); es = null; }
+  }
+
+  function fallbackReload() {
+    closeES();
+    location.reload();
+  }
+
+  function syncAttributes(oldEl, newEl) {
+    for (let i = oldEl.attributes.length - 1; i >= 0; i--) {
+      const name = oldEl.attributes[i].name;
+      if (name === "open" && oldEl.tagName === "DETAILS") continue;
+      if (!newEl.hasAttribute(name)) oldEl.removeAttribute(name);
+    }
+    for (let i = 0; i < newEl.attributes.length; i++) {
+      const { name, value } = newEl.attributes[i];
+      if (oldEl.getAttribute(name) !== value) oldEl.setAttribute(name, value);
+    }
+  }
+
+  function morphNode(oldNode, newNode) {
+    if (oldNode.nodeType !== newNode.nodeType ||
+        (oldNode.nodeType === Node.ELEMENT_NODE && oldNode.tagName !== newNode.tagName)) {
+      oldNode.replaceWith(newNode.cloneNode(true));
+      return;
+    }
+    if (oldNode.nodeType === Node.TEXT_NODE || oldNode.nodeType === Node.COMMENT_NODE) {
+      if (oldNode.nodeValue !== newNode.nodeValue) oldNode.nodeValue = newNode.nodeValue;
+      return;
+    }
+    if (oldNode.nodeType !== Node.ELEMENT_NODE) return;
+    if (oldNode.isEqualNode(newNode)) return;
+
+    const keepScroll = oldNode.tagName === "PRE" || oldNode.tagName === "TABLE";
+    const prevScrollLeft = keepScroll ? oldNode.scrollLeft : 0;
+    const prevScrollTop = keepScroll ? oldNode.scrollTop : 0;
+    syncAttributes(oldNode, newNode);
+    morphChildren(oldNode, newNode);
+    if (keepScroll) {
+      if (prevScrollLeft > 0) oldNode.scrollLeft = prevScrollLeft;
+      if (prevScrollTop > 0) oldNode.scrollTop = prevScrollTop;
+    }
+  }
+
+  function morphChildren(oldParent, newParent) {
+    const oldNodes = Array.from(oldParent.childNodes);
+    const newNodes = Array.from(newParent.childNodes);
+    const maxLen = Math.max(oldNodes.length, newNodes.length);
+    for (let i = 0; i < maxLen; i++) {
+      if (!newNodes[i] && oldNodes[i]) oldNodes[i].remove();
+      else if (newNodes[i] && !oldNodes[i]) oldParent.appendChild(newNodes[i].cloneNode(true));
+      else if (oldNodes[i] && newNodes[i]) morphNode(oldNodes[i], newNodes[i]);
+    }
+  }
+
+  function scrollToAnchor(anchor) {
+    if (typeof anchor !== "string" || !anchor) return;
+    const id = anchor.charAt(0) === "#" ? anchor.slice(1) : anchor;
+    if (!id) return;
+    const el = document.getElementById(id);
+    if (el && typeof el.scrollIntoView === "function") {
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  }
+
+  async function fetchAndMorph() {
+    if (isFetching) { pendingUpdate = true; return; }
+    isFetching = true;
+    pendingUpdate = false;
+
+    try {
+      const res = await fetch(location.href, {
+        method: "GET",
+        cache: "no-store",
+        headers: { Accept: "text/html" },
+      });
+      if (!res.ok) {
+        fallbackReload();
+        return;
+      }
+      const html = await res.text();
+      const doc = new DOMParser().parseFromString(html, "text/html");
+      const currentTarget = document.querySelector(morphSelector);
+      const nextTarget = doc.querySelector(morphSelector);
+      if (!currentTarget || !nextTarget) {
+        fallbackReload();
+        return;
+      }
+
+      const applyMorph = () => {
+        rafApplyId = 0;
+        const prevWindowX = window.scrollX;
+        const prevWindowY = window.scrollY;
+        const prevTargetX = currentTarget.scrollLeft;
+        const prevTargetY = currentTarget.scrollTop;
+
+        if (doc.title && doc.title !== document.title) {
+          document.title = doc.title;
+        }
+        syncAttributes(currentTarget, nextTarget);
+        morphChildren(currentTarget, nextTarget);
+
+        currentTarget.scrollLeft = prevTargetX;
+        currentTarget.scrollTop = prevTargetY;
+        window.scrollTo(prevWindowX, prevWindowY);
+      };
+
+      if (typeof requestAnimationFrame === "function") {
+        if (rafApplyId) cancelAnimationFrame(rafApplyId);
+        rafApplyId = requestAnimationFrame(applyMorph);
+      } else {
+        applyMorph();
+      }
+    } catch (_err) {
+      fallbackReload();
+      return;
+    } finally {
+      isFetching = false;
+      if (pendingUpdate) fetchAndMorph();
+    }
+  }
+
+  function handleNavigate(ev) {
+    try {
+      const payload = JSON.parse(ev.data || "{}");
+      if (!payload || typeof payload.path !== "string") return;
+      const base = `/static/${encodeURIComponent(dirId)}/`;
+      const normPath = payload.path.replace(/^\/+/, "");
+      const anchor = typeof payload.anchor === "string" ? payload.anchor.replace(/^#/, "") : "";
+      const curRel = location.pathname.startsWith(base) ? location.pathname.slice(base.length) : null;
+      let samePath = curRel === normPath;
+      if (!samePath && curRel !== null) {
+        try {
+          samePath = decodeURIComponent(curRel) === decodeURIComponent(normPath);
+        } catch (_decodeErr) {}
+      }
+      if (samePath) {
+        if (anchor) scrollToAnchor(anchor);
+        return;
+      }
+      closeES();
+      location.replace(base + normPath + (anchor ? "#" + anchor : ""));
+    } catch (_err) {}
+  }
+
+  function handleAnchor(ev) {
+    try {
+      const payload = JSON.parse(ev.data || "{}");
+      if (payload && typeof payload.anchor === "string") {
+        scrollToAnchor(payload.anchor);
+      }
+    } catch (_err) {}
   }
 
   function connect() {
@@ -36,9 +193,14 @@ local RELOAD_JS_BODY = [==[
     es = new EventSource(`/events/${encodeURIComponent(dirId)}?gen=${encodeURIComponent(initGen)}`);
     es.addEventListener("open", () => { retryDelay = 500; });
     es.addEventListener("reload", () => {
-      closeES();
-      location.reload();
+      if (reloadMode === "morph") {
+        fetchAndMorph();
+      } else {
+        fallbackReload();
+      }
     });
+    es.addEventListener("navigate", handleNavigate);
+    es.addEventListener("anchor", handleAnchor);
     es.addEventListener("shutdown", () => {
       stopped = true;
       closeES();
@@ -71,12 +233,30 @@ end
 --- @field res prelive.http.Response
 --- @field close fun()
 
+--- Build per-directory Content-Security-Policy header based on directory security options.
+--- @param sec? prelive.DirSecurityOpts
+--- @return string
+local function build_dir_csp(sec)
+  local frame_ancestors = (sec and sec.allow_same_origin_frame) and "'self'" or "'none'"
+  local object_src = (sec and sec.allow_svg_object) and "'self'" or "'none'"
+  return string.format("frame-ancestors %s; object-src %s", frame_ancestors, object_src)
+end
+
+--- @class prelive.DirOpts
+--- @field reload_mode? "full" | "morph"
+--- @field morph_selector? string
+--- @field security? prelive.DirSecurityOpts
+
 --- @class prelive.DirEntry
 --- @field dir string
+--- @field serve_dir string
 --- @field generation integer
 --- @field subscribers table<prelive.SseSubscriber, true>
 --- @field debounce_timer? uv.uv_timer_t
 --- @field watcher? prelive.Watcher
+--- @field reload_mode "full" | "morph"
+--- @field morph_selector string
+--- @field security prelive.DirSecurityOpts
 
 --- @class prelive.PreLiveServer
 --- @field _instance prelive.http.Server | nil
@@ -283,30 +463,60 @@ end
 --- Add a directory to serve.
 --- @param dir string
 --- @param watch boolean
+--- @param dir_opts? prelive.DirOpts
 --- @return string? url
-function PreLiveServer:add_directory(dir, watch)
+function PreLiveServer:add_directory(dir, watch, dir_opts)
   if not self._instance then
     log.error("Server is not started.")
     return nil
   end
 
+  util.validate("dir_opts", dir_opts, "table", true, "prelive.DirOpts")
+
   dir = util.normalize_dir(dir)
   local directory_id = self:_get_directory_id(dir)
   if directory_id then
+    if dir_opts then
+      local entry = self._dirs[directory_id]
+      if dir_opts.reload_mode == "morph" or dir_opts.reload_mode == "full" then
+        entry.reload_mode = dir_opts.reload_mode
+      end
+      if type(dir_opts.morph_selector) == "string" and dir_opts.morph_selector ~= "" then
+        entry.morph_selector = dir_opts.morph_selector
+      end
+      if type(dir_opts.security) == "table" then
+        entry.security = vim.deepcopy(dir_opts.security)
+      end
+    end
     log.info("Already serving %s", dir)
     return self:_get_url(directory_id)
   end
+
+  local opts = dir_opts or {}
+  local reload_mode = opts.reload_mode == "morph" and "morph" or "full"
+  local morph_selector = (type(opts.morph_selector) == "string" and opts.morph_selector ~= "")
+      and opts.morph_selector
+    or "body"
+  local security = type(opts.security) == "table" and vim.deepcopy(opts.security) or {}
 
   directory_id = self._next_id
   self._next_id = self._next_id + 1
   self._dirs[directory_id] = {
     dir = dir,
+    serve_dir = dir,
     generation = 0,
     subscribers = {},
     debounce_timer = nil,
     watcher = nil,
+    reload_mode = reload_mode,
+    morph_selector = morph_selector,
+    security = security,
   }
   local path = self:_get_serve_path(directory_id)
+  local function get_serve_dir()
+    local entry = self._dirs[directory_id]
+    return entry and entry.serve_dir or dir
+  end
 
   -- 1. Watch file changes (register with `path` name so remove_middleware cleans it up!)
   if watch then
@@ -331,7 +541,7 @@ function PreLiveServer:add_directory(dir, watch)
     local provider = self._markdown_service:create_provider(function(id)
       return self._dirs[id] and self._dirs[id].generation or 0
     end)
-    self._instance:use_markdown(path, dir, {
+    self._instance:use_markdown(path, get_serve_dir, {
       provider = provider,
       directory_id = directory_id,
       extensions = self._markdown_options.extensions,
@@ -344,12 +554,47 @@ function PreLiveServer:add_directory(dir, watch)
     }, path)
   end
 
-  -- 3. Static file middleware
-  self._instance:use_static(path, dir, self:_create_prewrite_static(directory_id), path, {
+  -- 3. Per-directory security header overrides for static responses
+  self._instance:use(path, self:_apply_dir_security(directory_id), path)
+
+  -- 4. Static file middleware (dynamically reads entry.serve_dir)
+  self._instance:use_static(path, get_serve_dir, self:_create_prewrite_static(directory_id), path, {
     follow_symlinks = self._security_options.follow_symlinks,
   })
 
   return self:_get_url(directory_id)
+end
+
+--- Atomically replace the serving root directory for an already-registered key directory.
+--- @param key_dir string
+--- @param new_serve_dir string
+--- @param opts? { reload?: boolean }
+--- @return boolean ok
+function PreLiveServer:set_root(key_dir, new_serve_dir, opts)
+  util.validate("key_dir", key_dir, "string", false)
+  util.validate("new_serve_dir", new_serve_dir, "string", false)
+  util.validate("opts", opts, "table", true)
+
+  key_dir = util.normalize_dir(key_dir)
+  local directory_id = self:_get_directory_id(key_dir)
+  if not directory_id then
+    log.warn("Not serving %s", key_dir)
+    return false
+  end
+
+  local real_new_dir, err = util.resolve_dir(new_serve_dir)
+  if not real_new_dir then
+    log.error("%s", err)
+    return false
+  end
+
+  local entry = self._dirs[directory_id]
+  entry.serve_dir = util.normalize_dir(real_new_dir)
+
+  if opts and opts.reload then
+    self:notify_update(key_dir)
+  end
+  return true
 end
 
 --- Explicitly sync an open Neovim buffer into the Markdown service.
@@ -456,15 +701,47 @@ function PreLiveServer:_broadcast_reload(directory_id)
   end
 end
 
---- Push cursor-line sync event to all SSE subscribers of a directory.
+--- Broadcast a custom SSE event to all connected clients of a served directory.
+--- @param dir string
+--- @param event string
+--- @param data? string | table
+--- @return boolean ok
+function PreLiveServer:broadcast(dir, event, data)
+  util.validate("dir", dir, "string", false)
+  util.validate("event", event, "string", false)
+
+  dir = util.normalize_dir(dir)
+  local directory_id = self:_get_directory_id(dir)
+  if not directory_id then
+    vim.schedule(function()
+      log.warn("Not serving %s", dir)
+    end)
+    return false
+  end
+
+  return self:_broadcast_event(directory_id, event, data)
+end
+
+--- Push an SSE event to all subscribers of a directory.
 --- @param directory_id integer
---- @param line integer
-function PreLiveServer:_broadcast_cursor(directory_id, line)
+--- @param event string
+--- @param data? string | table
+--- @return boolean ok
+function PreLiveServer:_broadcast_event(directory_id, event, data)
   local entry = self._dirs[directory_id]
   if not entry then
-    return
+    return false
   end
-  local payload = string.format('{"line":%d}', line)
+
+  local payload
+  if type(data) == "table" then
+    payload = vim.json.encode(data)
+  elseif data == nil then
+    payload = ""
+  else
+    payload = tostring(data)
+  end
+
   local targets = {}
   for sub in pairs(entry.subscribers) do
     targets[#targets + 1] = sub
@@ -472,7 +749,7 @@ function PreLiveServer:_broadcast_cursor(directory_id, line)
   for i = 1, #targets do
     local sub = targets[i]
     sub.res:write_sse({
-      event = "cursor",
+      event = event,
       data = payload,
     }, function(err)
       if err then
@@ -480,6 +757,14 @@ function PreLiveServer:_broadcast_cursor(directory_id, line)
       end
     end)
   end
+  return true
+end
+
+--- Push cursor-line sync event to all SSE subscribers of a directory.
+--- @param directory_id integer
+--- @param line integer
+function PreLiveServer:_broadcast_cursor(directory_id, line)
+  self:_broadcast_event(directory_id, "cursor", string.format('{"line":%d}', line))
 end
 
 function PreLiveServer:_send_keepalive()
@@ -631,6 +916,24 @@ function PreLiveServer:_get_directory_id(dir)
   return nil
 end
 
+--- Create middleware to apply per-directory security header overrides for static responses.
+--- @param directory_id integer
+--- @return prelive.http.MiddlewareHandler
+function PreLiveServer:_apply_dir_security(directory_id)
+  --- @async
+  return function(req, res, donext)
+    local entry = self._dirs[directory_id]
+    local sec = entry and entry.security
+    if sec and (sec.allow_same_origin_frame or sec.allow_svg_object) then
+      if sec.allow_same_origin_frame then
+        res.headers:set("X-Frame-Options", "SAMEORIGIN")
+      end
+      res.headers:set("Content-Security-Policy", build_dir_csp(sec))
+    end
+    donext(req, res)
+  end
+end
+
 --- Create a prewrite hook function for static HTML files (injects external CSP-safe reload script).
 --- @param id integer
 --- @return prelive.http.middleware.static_prewrite
@@ -641,9 +944,18 @@ function PreLiveServer:_create_prewrite_static(id)
       return body
     end
 
-    local gen = self._dirs[id] and self._dirs[id].generation or 0
-    local inject_tag =
-      string.format('<script src="%s" data-dir-id="%d" data-gen="%d" defer></script>', RELOAD_JS_PATH, id, gen)
+    local entry = self._dirs[id]
+    local gen = entry and entry.generation or 0
+    local reload_mode = entry and entry.reload_mode or "full"
+    local morph_selector = entry and entry.morph_selector or "body"
+    local inject_tag = string.format(
+      '<script src="%s" data-dir-id="%d" data-gen="%d" data-reload-mode="%s" data-morph-selector="%s" defer></script>',
+      RELOAD_JS_PATH,
+      id,
+      gen,
+      util.escape_html(reload_mode),
+      util.escape_html(morph_selector)
+    )
 
     for i = 1, #INJECT_POS_CANDIDATES do
       local start = body:find(INJECT_POS_CANDIDATES[i], 1, true)
@@ -676,15 +988,16 @@ function PreLiveServer:_track_changes(dir, path, directory_id)
     if track_status[status_code] then
       local entry = self._dirs[directory_id]
       if entry and entry.watcher then
+        local active_dir = entry.serve_dir or dir
         local file = req._resolved_file
         if not file and vim.startswith(req.path, path) then
           local rel = "/" .. req.path:sub(#path + 1)
-          local candidate = util.normalize_dir(vim.fs.joinpath(dir, rel))
-          if util.relative_path(candidate, dir, false) then
+          local candidate = util.normalize_dir(vim.fs.joinpath(active_dir, rel))
+          if util.relative_path(candidate, active_dir, false) then
             file = candidate
           end
         end
-        if file and util.relative_path(file, dir, false) then
+        if file and util.relative_path(file, active_dir, false) then
           entry.watcher:add_watch_file(file)
         end
       end
