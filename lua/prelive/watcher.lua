@@ -361,6 +361,7 @@ function Watcher:_check_file(file, entry, _is_poll)
       if entry.stat ~= nil then
         entry.stat = nil
         self:_enqueue_change(file)
+        self:_evict_excess(true, self._max_missing_files + 1)
       elseif entry.missing_ticks >= MAX_MISSING_TICKS then
         self:remove_watch_file(file)
         return

@@ -379,9 +379,16 @@ function createMockBrowser({
   }
 
   let lastRequestHeaders = null;
+  let reloadCalls = 0;
+  let nextResponseIsFragment = true;
   const context = {
     window: win,
     document: doc,
+    location: {
+      reload: () => {
+        reloadCalls += 1;
+      },
+    },
     Node: { ELEMENT_NODE: 1, TEXT_NODE: 3, COMMENT_NODE: 8 },
     CSS: { escape: (s) => s },
     EventSource: MockEventSource,
@@ -392,10 +399,18 @@ function createMockBrowser({
     fetch: async (_url, opts) => {
       lastRequestHeaders = opts?.headers || {};
       const tag = `"etag-${nextSeq++}"`;
+      const isFrag = nextResponseIsFragment;
+      nextResponseIsFragment = true;
       return {
         ok: true,
         status: 200,
-        headers: { get: (k) => (k === "ETag" ? tag : null) },
+        headers: {
+          get: (k) => {
+            if (k === "ETag") return tag;
+            if (k === "X-Prelive-Fragment") return isFrag ? "1" : null;
+            return null;
+          },
+        },
         text: async () => {
           if (fetchErrorOnce) {
             fetchErrorOnce = false;
@@ -421,8 +436,12 @@ function createMockBrowser({
     renderCalls,
     scrollCalls,
     esCreatedUrls,
+    getReloadCalls: () => reloadCalls,
     getEsClosedCount: () => esClosedCount,
     getLastRequestHeaders: () => lastRequestHeaders,
+    setNextNonFragment: () => {
+      nextResponseIsFragment = false;
+    },
     failNextFetchText: () => {
       fetchErrorOnce = true;
     },
@@ -633,12 +652,19 @@ async function runTests() {
     await b.pushUpdate('<p data-source-line="1">after recovery</p>', 7);
     assert.equal(b.article.textContent, "after recovery");
 
-    // Visibility hide closes SSE and show reconnects with updated gen=7
+    // Non-fragment HTML response (e.g. index.html without X-Prelive-Fragment: 1) must reload instead of morphing
+    const reloadsBefore = b.getReloadCalls();
+    b.setNextNonFragment();
+    await b.pushUpdate("<!-- comment --><head></head><body><p>static index</p></body>", 8);
+    assert.equal(b.getReloadCalls(), reloadsBefore + 1, "missing X-Prelive-Fragment must trigger location.reload()");
+    assert.equal(b.article.textContent, "after recovery", "non-fragment response must not overwrite markdown DOM");
+
+    // Visibility hide closes SSE and show reconnects with updated gen=8
     const closedBefore = b.getEsClosedCount();
     await b.setHidden(true);
     assert.ok(b.getEsClosedCount() > closedBefore, "hiding tab must close EventSource");
     await b.setHidden(false);
-    assert.ok(b.esCreatedUrls.at(-1).includes("gen=7"), `expected reconnect with gen=7, got ${b.esCreatedUrls.at(-1)}`);
+    assert.ok(b.esCreatedUrls.at(-1).includes("gen=8"), `expected reconnect with gen=8, got ${b.esCreatedUrls.at(-1)}`);
   }
 
   console.log("PASS: All 8 client.js Mermaid & DOM morphing integration scenarios passed!");

@@ -239,7 +239,7 @@ local function serve_static(path, real_root, prewrite, opts, req, res)
   end
 
   if prewrite then
-    data = prewrite(res, file, data)
+    data = prewrite(res, file, data, req)
   end
   res.headers:set("Content-Length", tostring(#data))
 

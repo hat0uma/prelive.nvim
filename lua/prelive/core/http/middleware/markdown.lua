@@ -113,7 +113,6 @@ return function(path, rootdir, opts)
       return
     end
 
-    req._resolved_file = target_file
     local query = url.parse_query(req.query)
     local mode = "full"
     local content_type = "text/html; charset=utf-8"
@@ -131,6 +130,7 @@ return function(path, rootdir, opts)
       request_path = util.encode_url_path(req.path),
       root_dir = real_root,
       follow_symlinks = follow_symlinks,
+      generation = req._generation,
     })
 
     if not body then
@@ -140,6 +140,8 @@ return function(path, rootdir, opts)
       )
       return
     end
+
+    req._resolved_file = target_file
 
     res.headers:set("Cache-Control", "no-cache")
     if mode == "fragment" then

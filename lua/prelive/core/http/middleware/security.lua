@@ -60,8 +60,11 @@ end
 --- @return prelive.http.MiddlewareHandler
 return function(opts)
   local validate_host = opts.validate_host ~= false
+  local is_wildcard = WILDCARD_ADDRS[opts.bind_host:lower()] == true
   local cached_port = nil
   local cached_allowed = nil
+  local last_refresh_ns = 0
+  local REFRESH_INTERVAL_NS = 5 * 1e9
 
   --- @async
   return function(req, res, donext)
@@ -71,8 +74,16 @@ return function(opts)
         if port ~= cached_port or not cached_allowed then
           cached_port = port
           cached_allowed = build_allowed_hosts(opts.bind_host, port)
+          last_refresh_ns = vim.uv.hrtime()
         end
         local req_host = (req.headers:get("Host") or ""):lower()
+        if not cached_allowed[req_host] and is_wildcard then
+          local now = vim.uv.hrtime()
+          if now - last_refresh_ns >= REFRESH_INTERVAL_NS then
+            cached_allowed = build_allowed_hosts(opts.bind_host, port)
+            last_refresh_ns = now
+          end
+        end
         if not cached_allowed[req_host] then
           res.headers:set("Connection", "close")
           res:write("Forbidden: Invalid Host header.", nil, status.FORBIDDEN)

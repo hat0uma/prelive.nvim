@@ -85,6 +85,7 @@ function M.read_fd_async(fd, size)
 end
 
 --- @async Verify an already-opened handle remains inside `real_root` when `follow_symlinks` is false.
+--- Requires a successful post-open stat so a failed identity lookup cannot pass verification.
 --- @param filepath string
 --- @param fstat uv.fs_stat.result
 --- @param real_root string
@@ -95,19 +96,31 @@ function M.verify_opened_containment_async(filepath, fstat, real_root)
     return false
   end
   local post_stat = M.stat_async(post_real)
-  if post_stat and fstat.ino and post_stat.ino and (post_stat.ino ~= fstat.ino or post_stat.dev ~= fstat.dev) then
+  if not post_stat or post_stat.type ~= "file" then
+    return false
+  end
+  if fstat.ino and post_stat.ino and (post_stat.ino ~= fstat.ino or post_stat.dev ~= fstat.dev) then
     return false
   end
   return true
 end
 
 --- @async Open, stat, optionally verify containment, and read a regular file asynchronously.
+--- Pre-checks `stat.type == "file"` before opening so FIFOs/named pipes cannot block libuv workers.
 --- @param filepath string
 --- @param opts? { root_dir?: string, follow_symlinks?: boolean }
 --- @return string? data
 --- @return uv.fs_stat.result? stat
 --- @return string? err_code ("NOT_FOUND" | "FORBIDDEN" | "IO_ERROR")
 function M.open_and_read_async(filepath, opts)
+  local pre_stat = M.stat_async(filepath)
+  if not pre_stat then
+    return nil, nil, "NOT_FOUND"
+  end
+  if pre_stat.type ~= "file" then
+    return nil, nil, "FORBIDDEN"
+  end
+
   local fd = M.open_read_async(filepath)
   if type(fd) ~= "number" then
     return nil, nil, "NOT_FOUND"
@@ -116,7 +129,7 @@ function M.open_and_read_async(filepath, opts)
   local fstat = M.fstat_async(fd)
   if not fstat or fstat.type ~= "file" then
     vim.uv.fs_close(fd, function() end)
-    return nil, nil, "NOT_FOUND"
+    return nil, nil, "FORBIDDEN"
   end
 
   if opts and opts.root_dir and not opts.follow_symlinks then

@@ -357,10 +357,12 @@
       const res = await fetch(config.fragmentUrl, { method: "GET", cache: "no-store", headers });
       if (res.status === 304) return;
       if (!res.ok) return;
-      const nextEtag = res.headers && typeof res.headers.get === "function" ? res.headers.get("ETag") : null;
+      const getHeader = (name) => (res.headers && typeof res.headers.get === "function" ? res.headers.get(name) : null);
+      const isFragment = getHeader("X-Prelive-Fragment") === "1";
+      const nextEtag = getHeader("ETag");
 
       const html = await res.text();
-      if (/^\s*<!doctype\s+html/i.test(html) || /^\s*<html[\s>]/i.test(html)) {
+      if (!isFragment || /^\s*<!doctype\s+html/i.test(html) || /^\s*<html[\s>]/i.test(html)) {
         if (typeof location !== "undefined" && typeof location.reload === "function") {
           location.reload();
         }
