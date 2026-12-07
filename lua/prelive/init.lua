@@ -13,7 +13,7 @@ local webbrowser = require("prelive.core.webbrowser")
 --- @field watch? boolean
 --- @field open? boolean
 --- @field bufnr? integer
---- @field reload_mode? "full" | "morph"
+--- @field reload_mode? "full" | "morph" `"morph"` patches DOM in place without detecting content edits to external CSS/JS with unchanged URLs; use `"full"` when editing external CSS/JS.
 --- @field morph_selector? string
 --- @field security? prelive.DirSecurityOpts
 

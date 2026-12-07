@@ -265,7 +265,7 @@ prelive.reload(dir)
 ```
 
 
-> **Note (`reload_mode = "morph"`)**: Morph mode patches `morph_selector` and `document.title` without a full reload, and automatically falls back to a full reload if `<head>` stylesheet/script references change (changes inside external CSS/JS files still require a full reload or file-level reload).
+> **Note (`reload_mode = "morph"`)**: Morph mode patches `morph_selector` and `document.title` without a full reload, and automatically falls back to a full reload if `<head>` inline `<style>` content or stylesheet/script URLs change. Because content changes inside external CSS/JS files with unchanged URLs cannot be detected, use `reload_mode = "full"` when editing external CSS/JS files.
 
 ## 🤝 Contributing
 

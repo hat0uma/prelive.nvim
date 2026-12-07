@@ -261,7 +261,7 @@
   }
 
   function syncAttributes(oldEl, newEl) {
-    const isMermaidWrap = oldEl.classList.contains("prelive-mermaid");
+    const isMermaidWrap = oldEl.classList.contains("prelive-mermaid") && newEl.classList.contains("prelive-mermaid");
     for (let i = oldEl.attributes.length - 1; i >= 0; i--) {
       const name = oldEl.attributes[i].name;
       if (name === "open" && oldEl.tagName === "DETAILS") continue;
@@ -285,6 +285,15 @@
       return;
     }
     if (oldNode.nodeType !== Node.ELEMENT_NODE) return;
+    // Do not reuse a Mermaid container when it changes into a non-Mermaid element,
+    // otherwise rendered SVG/error siblings and data-mermaid-rendered would remain.
+    const oldIsMermaid = oldNode.classList.contains("prelive-mermaid") || oldNode.hasAttribute("data-mermaid-rendered");
+    const newIsMermaid = newNode.classList.contains("prelive-mermaid");
+    if (oldIsMermaid && !newIsMermaid) {
+      mermaidState.delete(oldNode);
+      oldNode.replaceWith(newNode.cloneNode(true));
+      return;
+    }
     if (oldNode.isEqualNode(newNode)) return;
 
     const keepScroll = oldNode.tagName === "PRE" || oldNode.tagName === "TABLE";

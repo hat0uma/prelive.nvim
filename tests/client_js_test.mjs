@@ -517,7 +517,42 @@ async function runTests() {
     assert.ok(!svgBox.innerHTML.includes("STALE_OLD"), "stale render must be discarded");
   }
 
-  console.log("PASS: All 6 client.js Mermaid & DOM morphing integration scenarios passed!");
+  // 7. Replacing a Mermaid container <div> with a normal <div> removes leftover SVG, error, and data-mermaid-rendered
+  {
+    const b = createMockBrowser({
+      bodyHtml: '<div class="prelive-mermaid"><pre class="mermaid">graph TD; A--&gt;B</pre></div>',
+    });
+    await new Promise((r) => setTimeout(r, 25));
+    const initialWrap = b.article.querySelector(".prelive-mermaid");
+    assert.ok(initialWrap, "initial Mermaid container should exist");
+    assert.equal(initialWrap.getAttribute("data-mermaid-rendered"), "true");
+    assert.ok(initialWrap.querySelector(".prelive-mermaid-svg"), "initial SVG should exist");
+
+    await b.pushUpdate('<div class="plain-box"><p>normal div content</p></div>');
+    assert.equal(b.article.querySelector(".prelive-mermaid"), null, "Mermaid container class must be gone");
+    assert.equal(b.article.querySelector(".prelive-mermaid-svg"), null, "leftover Mermaid SVG must not remain");
+    assert.equal(b.article.querySelector(".prelive-mermaid-error"), null, "leftover Mermaid error must not remain");
+    const plainDiv = b.article.querySelector(".plain-box");
+    assert.ok(plainDiv, "new normal div should exist");
+    assert.equal(plainDiv.getAttribute("data-mermaid-rendered"), null, "data-mermaid-rendered must not remain");
+    assert.equal(plainDiv.textContent, "normal div content");
+
+    // Also verify an errored Mermaid container changing into a plain <div> leaves no error box
+    b.setMermaidImpl(async () => {
+      throw new Error("Syntax boom");
+    });
+    await b.pushUpdate('<div class="prelive-mermaid"><pre class="mermaid">bad</pre></div>');
+    assert.ok(b.article.querySelector(".prelive-mermaid-error"), "error box should appear");
+
+    await b.pushUpdate('<div class="plain-box-2"><p>recovered plain div</p></div>');
+    assert.equal(b.article.querySelector(".prelive-mermaid-error"), null, "leftover error box must not remain");
+    const plainDiv2 = b.article.querySelector(".plain-box-2");
+    assert.ok(plainDiv2, "second normal div should exist");
+    assert.equal(plainDiv2.getAttribute("data-mermaid-rendered"), null, "data-mermaid-rendered must not remain");
+    assert.equal(plainDiv2.textContent, "recovered plain div");
+  }
+
+  console.log("PASS: All 7 client.js Mermaid & DOM morphing integration scenarios passed!");
 }
 
 runTests().catch((err) => {
