@@ -1,167 +1,304 @@
 local date = require("prelive.core.http.util.date")
 local mime = require("prelive.core.http.util.mime")
 local status = require("prelive.core.http.status")
+local util = require("prelive.util")
 
---- Render directory listing.
---- This will render a directory listing in HTML format.
---- @param directory string The directory to render.
---- @param path string The path to render.
---- @return string body The rendered directory listing.
+local CHUNK_SIZE = 64 * 1024
+local INDEX_FILES = { "index.html", "index.htm" }
+
+--- Render directory listing with HTML and URL escaping (prevents XSS).
+--- @param directory string
+--- @param path string
+--- @return string
 local function render_directory(directory, path)
+  local safe_path = util.escape_html(path)
   local body = {
     "<!DOCTYPE html>",
     '<html lang="en">',
     "<head>",
     '<meta charset="utf-8">',
+    "<title>Index of " .. safe_path .. "</title>",
     "</head>",
-    "<h1>Index of " .. path .. "</h1>",
+    "<body>",
+    "<h1>Index of " .. safe_path .. "</h1>",
     "<hr>",
     "<ul>",
   }
   if path ~= "/" then
-    table.insert(body, '<li><a href="../">../</a></li>')
+    body[#body + 1] = '<li><a href="../">../</a></li>'
   end
-  for name, type in vim.fs.dir(directory) do
-    if type == "directory" then
-      name = name .. "/"
+
+  local entries = {}
+  for name, entry_type in vim.fs.dir(directory) do
+    entries[#entries + 1] = { name = name, type = entry_type }
+  end
+  table.sort(entries, function(a, b)
+    if a.type ~= b.type then
+      return a.type == "directory"
     end
-    table.insert(body, ('<li><a href="%s">%s</a></li>'):format(name, name))
+    return a.name < b.name
+  end)
+
+  for i = 1, #entries do
+    local entry = entries[i]
+    local display = entry.type == "directory" and (entry.name .. "/") or entry.name
+    local href = util.encode_url_path(entry.name) .. (entry.type == "directory" and "/" or "")
+    body[#body + 1] = ('<li><a href="%s">%s</a></li>'):format(util.escape_html(href), util.escape_html(display))
   end
-  table.insert(body, "</ul>")
+
+  body[#body + 1] = "</ul>"
+  body[#body + 1] = "</body>"
+  body[#body + 1] = "</html>"
   return table.concat(body, "\r\n")
 end
 
 --- @alias prelive.http.middleware.static_prewrite fun(res:prelive.http.Response,filename:string,body:string):string
 
---- Check whether file is not modified.
+local function make_etag(stat)
+  local nsec = stat.mtime and stat.mtime.nsec or 0
+  return string.format('W/"%x-%x-%x"', stat.size, stat.mtime.sec, nsec)
+end
+
+local function etag_matches(if_none_match, etag)
+  if if_none_match == "*" then
+    return true
+  end
+  local target = etag:gsub("^W/", "")
+  for tag in if_none_match:gmatch("[^,]+") do
+    local cleaned = tag:match("^%s*(.-)%s*$"):gsub("^W/", "")
+    if cleaned == target then
+      return true
+    end
+  end
+  return false
+end
+
+--- Check whether file is not modified via ETag or RFC 9110 If-Modified-Since.
 --- @param req prelive.http.Request
 --- @param stat uv.fs_stat.result
+--- @param etag string
 --- @return boolean
-local function is_file_not_modified(req, stat)
-  local if_modified_since = req.headers:get("If-Modified-Since")
-  if not if_modified_since then
-    return false
+local function is_file_not_modified(req, stat, etag)
+  local if_none_match = req.headers:get("If-None-Match")
+  if if_none_match then
+    return etag_matches(if_none_match, etag)
   end
 
-  local timestamp = date.from_rfc1123_GMT(if_modified_since)
-  return timestamp == stat.mtime.sec
+  local if_modified_since = req.headers:get("If-Modified-Since")
+  if if_modified_since then
+    local ok, timestamp = pcall(date.from_rfc1123_GMT, if_modified_since)
+    if ok and type(timestamp) == "number" and stat.mtime.sec <= timestamp then
+      return true
+    end
+  end
+  return false
 end
 
 --- @async
---- Serve static files.
---- @param path string The path prefix of static files.
---- @param rootdir string The root directory of static files. It should be an absolute path.
---- @param prewrite? prelive.http.middleware.static_prewrite The prewrite hook function.
---- @param req prelive.http.Request The request object.
---- @param res prelive.http.Response The response object.
-local function serve_static(path, rootdir, prewrite, req, res)
-  -- normalize requested path
-  local requested_path = req.path:gsub("^" .. path, "/")
-  local file = vim.fs.normalize(vim.fs.joinpath(rootdir, requested_path))
+local function fs_stat_async(thread, filepath)
+  vim.uv.fs_stat(filepath, function(err, stat)
+    coroutine.resume(thread, stat, err)
+  end)
+  return coroutine.yield() --- @type uv.fs_stat.result?
+end
 
-  -- check directory traversal
-  if not vim.startswith(file, rootdir) then
+--- @async
+local function fs_realpath_async(thread, filepath)
+  vim.uv.fs_realpath(filepath, function(err, realpath)
+    coroutine.resume(thread, realpath, err)
+  end)
+  return coroutine.yield() --- @type string?
+end
+
+--- @async
+local function read_file_async(thread, fd, size)
+  if size == 0 then
+    return ""
+  end
+  local chunks = {}
+  local offset = 0
+  while offset < size do
+    local to_read = math.min(CHUNK_SIZE, size - offset)
+    vim.uv.fs_read(fd, to_read, offset, function(err, data)
+      coroutine.resume(thread, data, err)
+    end)
+    local data, err = coroutine.yield()
+    if err or not data then
+      return nil, err
+    end
+    if #data == 0 then
+      break
+    end
+    chunks[#chunks + 1] = data
+    offset = offset + #data
+  end
+  return #chunks == 1 and chunks[1] or table.concat(chunks)
+end
+
+--- @async
+local function serve_static(path, real_root, prewrite, follow_symlinks, req, res)
+  if not vim.startswith(req.path, path) then
+    res:write_header(status.FORBIDDEN)
+    return
+  end
+
+  -- Safe prefix slice (avoids Lua pattern special-char issues in path)
+  local requested_path = "/" .. req.path:sub(#path + 1)
+  local candidate = util.normalize_dir(vim.fs.joinpath(real_root, requested_path))
+
+  -- Lexical boundary check (prevents sibling prefix bypass like /site -> /site_secret)
+  if not util.relative_path(candidate, real_root, true) then
     res:write_header(status.FORBIDDEN)
     return
   end
 
   local thread = coroutine.running()
 
-  -- check entry exists
-  vim.uv.fs_stat(file, function(err, stat)
-    coroutine.resume(thread, stat, err)
-  end)
+  -- Resolve realpath to block symlink escapes outside rootdir
+  local file = candidate
+  if not follow_symlinks then
+    local real_file = fs_realpath_async(thread, candidate)
+    if not real_file then
+      res:write_header(status.NOT_FOUND)
+      return
+    end
+    real_file = util.normalize_dir(real_file)
+    if not util.relative_path(real_file, real_root, true) then
+      res:write_header(status.FORBIDDEN)
+      return
+    end
+    file = real_file
+  end
 
-  local stat = coroutine.yield() --- @type uv.fs_stat.result|nil
+  local stat = fs_stat_async(thread, file)
   if not stat then
     res:write_header(status.NOT_FOUND)
     return
   end
 
-  -- if directory, render directory listing
   if stat.type == "directory" then
-    local body = render_directory(file, requested_path)
-    res.headers:set("Content-Type", "text/html")
-    res:write(body)
-    return
+    if not vim.endswith(req.path, "/") then
+      local loc = req.path .. "/" .. (req.query ~= "" and ("?" .. req.query) or "")
+      res.headers:set("Location", loc)
+      res:write_header(status.FOUND)
+      return
+    end
+
+    local index_file
+    for i = 1, #INDEX_FILES do
+      local idx_path = vim.fs.joinpath(file, INDEX_FILES[i])
+      local idx_stat = fs_stat_async(thread, idx_path)
+      if idx_stat and idx_stat.type == "file" then
+        if not follow_symlinks then
+          local real_idx = fs_realpath_async(thread, idx_path)
+          if real_idx and util.relative_path(real_idx, real_root, true) then
+            index_file = real_idx
+            stat = idx_stat
+            break
+          end
+        else
+          index_file = idx_path
+          stat = idx_stat
+          break
+        end
+      end
+    end
+
+    if index_file then
+      file = index_file
+      req._resolved_file = file
+    else
+      local body = render_directory(file, requested_path)
+      res.headers:set("Content-Type", "text/html; charset=utf-8")
+      res.headers:set("Cache-Control", "no-cache")
+      if req.method == "HEAD" then
+        res.headers:set("Content-Length", tostring(#body))
+        res:write_header(status.OK)
+      else
+        res:write(body)
+      end
+      return
+    end
   end
 
-  -- if not a file or directory, forbidden
   if stat.type ~= "file" then
     res:write_header(status.FORBIDDEN)
     return
   end
 
-  -- check modified
-  if is_file_not_modified(req, stat) then
+  req._resolved_file = file
+
+  local etag = make_etag(stat)
+  local last_modified = date.to_rfc1123_GMT(stat.mtime.sec)
+  res.headers:set("ETag", etag)
+  res.headers:set("Last-Modified", last_modified)
+  res.headers:set("Cache-Control", "no-cache")
+
+  if is_file_not_modified(req, stat, etag) then
     res:write_header(status.NOT_MODIFIED)
     return
   end
 
-  -- open file
+  local ext = util.get_extension(file)
+  local mime_type = mime.from_extension(ext, "text/plain")
+  res.headers:set("Content-Type", mime_type)
+
+  -- Skip disk read for HEAD requests when no prewrite mutation is needed
+  if req.method == "HEAD" and not prewrite then
+    res.headers:set("Content-Length", tostring(stat.size))
+    res:write_header(status.OK)
+    return
+  end
+
   vim.uv.fs_open(file, "r", 438, function(err, fd)
     coroutine.resume(thread, fd, err)
   end)
-
   local fd = coroutine.yield() --- @type integer?
   if type(fd) ~= "number" then
     res:write_header(status.INTERNAL_SERVER_ERROR)
     return
   end
 
-  -- read file
-  vim.uv.fs_read(fd, stat.size, 0, function(err, data)
-    coroutine.resume(thread, data, err)
-  end)
-  local data = coroutine.yield() --- @type string?
-
-  vim.uv.fs_close(fd)
+  local data = read_file_async(thread, fd, stat.size)
+  vim.uv.fs_close(fd, function() end)
   if type(data) ~= "string" then
     res:write_header(status.INTERNAL_SERVER_ERROR)
     return
   end
 
-  -- determine mime type
-  local ext = vim.fn.fnamemodify(file, ":e")
-  local mime_type = mime.from_extension(ext, "text/plain")
-  local last_modified = date.to_rfc1123_GMT(stat.mtime.sec)
-
-  -- ok
-  res.headers:set("Content-Type", mime_type)
-  res.headers:set("Last-Modified", last_modified)
-  res.headers:set("Content-Length", tostring(stat.size))
+  res.headers:set("Content-Length", tostring(#data))
   if prewrite then
     data = prewrite(res, file, data)
   end
-  res:write(data)
+
+  if req.method == "HEAD" then
+    res:write_header(status.OK)
+  else
+    res:write(data)
+  end
 end
 
---- A middleware that serves static files.
---- @param path string The path prefix of static files.
---- @param rootdir string The root directory of static files. It should be an absolute path.
---- @param prewrite? prelive.http.middleware.static_prewrite The prewrite hook function.
+--- A middleware that serves static files safely and efficiently.
+--- @param path string
+--- @param rootdir string
+--- @param prewrite? prelive.http.middleware.static_prewrite
+--- @param opts? { follow_symlinks?: boolean }
 --- @return prelive.http.MiddlewareHandler
-return function(path, rootdir, prewrite)
-  if vim.fn.has("nvim-0.11") == 1 then
-    vim.validate("path", path, "string", false)
-    vim.validate("rootdir", rootdir, "string", false)
-    vim.validate("prewrite", prewrite, "function", true, "prelive.http.middleware.static_prewrite")
-  else
-    vim.validate({
-      path = { path, "string" },
-      rootdir = { rootdir, "string" },
-      prewrite = { prewrite, { "function", "nil" } },
-    })
-  end
+return function(path, rootdir, prewrite, opts)
+  util.validate("path", path, "string", false)
+  util.validate("rootdir", rootdir, "string", false)
+  util.validate("prewrite", prewrite, "function", true, "prelive.http.middleware.static_prewrite")
 
-  rootdir = vim.fs.normalize(rootdir)
+  local real_root = util.normalize_dir(vim.uv.fs_realpath(vim.fs.normalize(rootdir)) or rootdir)
+  local follow_symlinks = opts and opts.follow_symlinks == true or false
+
   --- @async
   return function(req, res, donext)
-    if req.method ~= "GET" then
-      res.headers:set("Allow", "GET")
+    if req.method ~= "GET" and req.method ~= "HEAD" then
+      res.headers:set("Allow", "GET, HEAD")
       res:write_header(status.METHOD_NOT_ALLOWED)
     else
-      serve_static(path, rootdir, prewrite, req, res)
+      serve_static(path, real_root, prewrite, follow_symlinks, req, res)
     end
 
     if not res:header_written() then

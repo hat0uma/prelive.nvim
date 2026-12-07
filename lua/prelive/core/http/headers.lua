@@ -1,49 +1,82 @@
---- Convert header case for case-insensitive comparison.
---- @param header string The header to convert.
---- @return string converted The converted header.
+local util = require("prelive.util")
+
+local HEADER_CASE_CACHE = {
+  ["host"] = "Host",
+  ["connection"] = "Connection",
+  ["content-type"] = "Content-Type",
+  ["content-length"] = "Content-Length",
+  ["transfer-encoding"] = "Transfer-Encoding",
+  ["cache-control"] = "Cache-Control",
+  ["etag"] = "ETag",
+  ["if-none-match"] = "If-None-Match",
+  ["if-modified-since"] = "If-Modified-Since",
+  ["last-modified"] = "Last-Modified",
+  ["last-event-id"] = "Last-Event-Id",
+  ["allow"] = "Allow",
+  ["location"] = "Location",
+  ["x-content-type-options"] = "X-Content-Type-Options",
+  ["referrer-policy"] = "Referrer-Policy",
+  ["x-frame-options"] = "X-Frame-Options",
+  ["cross-origin-resource-policy"] = "Cross-Origin-Resource-Policy",
+  ["content-security-policy"] = "Content-Security-Policy",
+  ["x-accel-buffering"] = "X-Accel-Buffering",
+}
+
+--- Convert header case for case-insensitive comparison (full lowercase normalization + cache).
+--- @param header string
+--- @return string
 local function convert_header_case(header)
-  -- convert key to HTTP header case
-  -- These are all converted to `Content-Type`
-  --    Content-type
-  --    content-type
-  --    content-Type
-  return (header:gsub("^%l", string.upper):gsub("-%l", string.upper))
+  local cached = HEADER_CASE_CACHE[header]
+  if cached then
+    return cached
+  end
+  local lower = header:lower()
+  cached = HEADER_CASE_CACHE[lower]
+  if not cached then
+    cached = (lower:gsub("^%l", string.upper):gsub("-%l", string.upper))
+    HEADER_CASE_CACHE[lower] = cached
+  end
+  HEADER_CASE_CACHE[header] = cached
+  return cached
+end
+
+--- Validate header name and value to prevent CRLF / NUL injection.
+--- @param key string
+--- @param value string
+local function validate_header_kv(key, value)
+  if type(key) ~= "string" or key == "" or not key:match("^[!#$%%&'*+%-%.^_`|~%w]+$") then
+    error("Invalid HTTP header name: " .. tostring(key))
+  end
+  if type(value) ~= "string" or value:find("[\r\n%z]") then
+    error("Invalid HTTP header value: contains CR, LF, or NUL")
+  end
 end
 
 --- @class prelive.http.Headers
 --- @field _headers table<string,string>
 local HTTPHeaders = {}
+HTTPHeaders.__index = HTTPHeaders
 
 --- Create a new HTTPHeaders object.
 --- @param headers table<string,string> The headers.
 --- @return prelive.http.Headers
 function HTTPHeaders:new(headers)
-  if vim.fn.has("nvim-0.11") == 1 then
-    vim.validate("headers", headers, "table", false, "table<string,string>")
-  else
-    vim.validate({ headers = { headers, "table" } })
-  end
+  util.validate("headers", headers, "table", false, "table<string,string>")
 
-  local obj = {}
-  obj._headers = {} --- @type table<string,string>
+  local h = {} --- @type table<string,string>
   for key, value in pairs(headers) do
-    obj._headers[convert_header_case(key)] = value
+    validate_header_kv(key, value)
+    h[convert_header_case(key)] = value
   end
 
-  setmetatable(obj, self)
-  self.__index = self
-  return obj
+  return setmetatable({ _headers = h }, self)
 end
 
 --- Get a header value.
 --- @param key string The header key.
 --- @return string? value The header value.
 function HTTPHeaders:get(key)
-  if vim.fn.has("nvim-0.11") == 1 then
-    vim.validate("key", key, "string", false)
-  else
-    vim.validate({ key = { key, "string" } })
-  end
+  util.validate("key", key, "string", false)
   return self._headers[convert_header_case(key)]
 end
 
@@ -51,14 +84,7 @@ end
 --- @param key string The header key.
 --- @param value string The header value.
 function HTTPHeaders:set(key, value)
-  if vim.fn.has("nvim-0.11") == 1 then
-    vim.validate("key", key, "string", false)
-  else
-    vim.validate({
-      key = { key, "string" },
-      value = { value, "string" },
-    })
-  end
+  validate_header_kv(key, value)
   self._headers[convert_header_case(key)] = value
 end
 

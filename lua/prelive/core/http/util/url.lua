@@ -1,45 +1,71 @@
+local util = require("prelive.util")
+
 local M = {}
 
---- decode url
+--- Decode URL.
 --- @param url string The url to decode.
 --- @return string decoded The decoded url.
 function M.decode(url)
-  if vim.fn.has("nvim-0.11") == 1 then
-    vim.validate("url", url, "string", false)
-  else
-    vim.validate({ url = { url, "string" } })
-  end
+  util.validate("url", url, "string", false)
 
   -- replace + with %20(space) then decode
   url = url:gsub("%+", "%%20")
   return vim.uri_decode(url)
 end
 
---- parse url elements
---- This will parse the url and return the base, fragment, and query elements.
---- base: the base url without fragment and query. e.g. /path/to/file or http://example.com/path/to/file
+--- Decode URL request path and reject dangerous characters (NUL, backslash, control chars).
+--- @param raw_path string
+--- @return string? decoded
+--- @return string? err
+function M.decode_path(raw_path)
+  local ok, decoded = pcall(M.decode, raw_path)
+  if not ok or type(decoded) ~= "string" then
+    return nil, "Invalid URL encoding in request path."
+  end
+  if decoded:find("[%z\\]") then
+    return nil, "Invalid character in request path."
+  end
+  return decoded, nil
+end
+
+--- Parse query string into a key-value table.
+--- @param query? string
+--- @return table<string, string>
+function M.parse_query(query)
+  local params = {}
+  if not query or query == "" then
+    return params
+  end
+  for pair in query:gmatch("[^&]+") do
+    local k, v = pair:match("^([^=]+)=?(.*)$")
+    if k and k ~= "" then
+      local ok_k, dk = pcall(M.decode, k)
+      local ok_v, dv = pcall(M.decode, v or "")
+      if ok_k and ok_v then
+        params[dk] = dv
+      end
+    end
+  end
+  return params
+end
+
+--- Parse URL elements into base, fragment, and query.
 --- @param url string The url to parse.
 --- @return {base:string, fragment: string, query:string} elements The parsed elements.
 function M.parse(url)
-  if vim.fn.has("nvim-0.11") == 1 then
-    vim.validate("url", url, "string", false)
-  else
-    vim.validate({ url = { url, "string" } })
-  end
+  util.validate("url", url, "string", false)
 
   local rest = url
 
-  -- find fragment
   local fragment = ""
-  local fragment_start = rest:find("%#")
+  local fragment_start = rest:find("#", 1, true)
   if fragment_start ~= nil then
     fragment = rest:sub(fragment_start + 1)
     rest = rest:sub(1, fragment_start - 1)
   end
 
-  -- find parameters
   local query = ""
-  local query_start = rest:find("%?")
+  local query_start = rest:find("?", 1, true)
   if query_start ~= nil then
     query = rest:sub(query_start + 1)
     rest = rest:sub(1, query_start - 1)
