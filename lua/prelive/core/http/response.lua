@@ -239,11 +239,10 @@ function HTTPResponse:write_chunk_nonblocking(data, on_done)
   return true
 end
 
---- Format and send an SSE frame non-blockingly.
+--- Format an SSE frame into wire text once (reusable across multiple subscribers).
 --- @param frame { event?: string, data?: string, id?: string|integer, retry?: integer, comment?: string }
---- @param on_done? fun(err?: string)
---- @return boolean accepted
-function HTTPResponse:write_sse(frame, on_done)
+--- @return string
+function HTTPResponse.format_sse_frame(frame)
   local lines = {}
   if frame.comment then
     lines[#lines + 1] = ": " .. frame.comment
@@ -263,8 +262,15 @@ function HTTPResponse:write_sse(frame, on_done)
     end
   end
   lines[#lines + 1] = "\n"
+  return table.concat(lines, "\n")
+end
 
-  return self:write_chunk_nonblocking(table.concat(lines, "\n"), on_done)
+--- Format and send an SSE frame non-blockingly.
+--- @param frame { event?: string, data?: string, id?: string|integer, retry?: integer, comment?: string }
+--- @param on_done? fun(err?: string)
+--- @return boolean accepted
+function HTTPResponse:write_sse(frame, on_done)
+  return self:write_chunk_nonblocking(HTTPResponse.format_sse_frame(frame), on_done)
 end
 
 --- Close an active stream idempotently and release socket/connection entry.
@@ -283,21 +289,14 @@ function HTTPResponse:end_stream()
       return
     end
     finished = true
-    if drain_timer and not drain_timer:is_closing() then
-      pcall(function()
-        drain_timer:stop()
-      end)
-      drain_timer:close()
-    end
+    util.safe_close(drain_timer)
     drain_timer = nil
     if self._on_stream_close then
       local cb = self._on_stream_close
       self._on_stream_close = nil
       pcall(cb)
     end
-    if not socket:is_closing() then
-      socket:close()
-    end
+    util.safe_close(socket)
   end
 
   if self._chunked and not socket:is_closing() and (not socket.is_writable or socket:is_writable()) then

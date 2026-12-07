@@ -1,9 +1,9 @@
 local date = require("prelive.core.http.util.date")
+local fs_util = require("prelive.core.http.util.fs")
 local mime = require("prelive.core.http.util.mime")
 local status = require("prelive.core.http.status")
 local util = require("prelive.util")
 
-local CHUNK_SIZE = 64 * 1024
 local INDEX_FILES = { "index.html", "index.htm" }
 
 --- Render directory listing with HTML and URL escaping (prevents XSS).
@@ -63,20 +63,6 @@ local function make_etag(stat, salt)
   return string.format('W/"%x-%x-%x"', stat.size, sec, nsec)
 end
 
-local function etag_matches(if_none_match, etag)
-  if if_none_match == "*" then
-    return true
-  end
-  local target = etag:gsub("^W/", "")
-  for tag in if_none_match:gmatch("[^,]+") do
-    local cleaned = tag:match("^%s*(.-)%s*$"):gsub("^W/", "")
-    if cleaned == target then
-      return true
-    end
-  end
-  return false
-end
-
 --- Check whether file is not modified via ETag or RFC 9110 If-Modified-Since.
 --- When `allow_ims` is false (e.g. dynamic HTML injection or post-`set_root` swap),
 --- only `If-None-Match` can satisfy conditional validation.
@@ -88,7 +74,7 @@ end
 local function is_file_not_modified(req, stat, etag, allow_ims)
   local if_none_match = req.headers:get("If-None-Match")
   if if_none_match then
-    return etag_matches(if_none_match, etag)
+    return fs_util.etag_matches(if_none_match, etag)
   end
 
   if not allow_ims then
@@ -104,55 +90,6 @@ local function is_file_not_modified(req, stat, etag, allow_ims)
     end
   end
   return false
-end
-
---- @async
-local function fs_stat_async(thread, filepath)
-  vim.uv.fs_stat(filepath, function(err, stat)
-    coroutine.resume(thread, stat, err)
-  end)
-  return coroutine.yield() --- @type uv.fs_stat.result?
-end
-
---- @async
-local function fs_fstat_async(thread, fd)
-  vim.uv.fs_fstat(fd, function(err, stat)
-    coroutine.resume(thread, stat, err)
-  end)
-  return coroutine.yield() --- @type uv.fs_stat.result?
-end
-
---- @async
-local function fs_realpath_async(thread, filepath)
-  vim.uv.fs_realpath(filepath, function(err, realpath)
-    coroutine.resume(thread, realpath, err)
-  end)
-  return coroutine.yield() --- @type string?
-end
-
---- @async
-local function read_file_async(thread, fd, size)
-  if size == 0 then
-    return ""
-  end
-  local chunks = {}
-  local offset = 0
-  while offset < size do
-    local to_read = math.min(CHUNK_SIZE, size - offset)
-    vim.uv.fs_read(fd, to_read, offset, function(err, data)
-      coroutine.resume(thread, data, err)
-    end)
-    local data, err = coroutine.yield()
-    if err or not data then
-      return nil, err
-    end
-    if #data == 0 then
-      break
-    end
-    chunks[#chunks + 1] = data
-    offset = offset + #data
-  end
-  return #chunks == 1 and chunks[1] or table.concat(chunks)
 end
 
 --- @async
@@ -173,12 +110,10 @@ local function serve_static(path, real_root, prewrite, opts, req, res)
     return
   end
 
-  local thread = coroutine.running()
-
   -- Resolve realpath to block symlink escapes outside rootdir
   local file = candidate
   if not follow_symlinks then
-    local real_file = fs_realpath_async(thread, candidate)
+    local real_file = fs_util.realpath_async(candidate)
     if not real_file then
       res:write_header(status.NOT_FOUND)
       return
@@ -191,7 +126,7 @@ local function serve_static(path, real_root, prewrite, opts, req, res)
     file = real_file
   end
 
-  local stat = fs_stat_async(thread, file)
+  local stat = fs_util.stat_async(file)
   if not stat then
     res:write_header(status.NOT_FOUND)
     return
@@ -208,10 +143,10 @@ local function serve_static(path, real_root, prewrite, opts, req, res)
     local index_file
     for i = 1, #INDEX_FILES do
       local idx_path = vim.fs.joinpath(file, INDEX_FILES[i])
-      local idx_stat = fs_stat_async(thread, idx_path)
+      local idx_stat = fs_util.stat_async(idx_path)
       if idx_stat and idx_stat.type == "file" then
         if not follow_symlinks then
-          local real_idx = fs_realpath_async(thread, idx_path)
+          local real_idx = fs_util.realpath_async(idx_path)
           if real_idx and util.relative_path(real_idx, real_root, true) then
             index_file = util.normalize_dir(real_idx)
             stat = idx_stat
@@ -248,34 +183,23 @@ local function serve_static(path, real_root, prewrite, opts, req, res)
   end
 
   -- Open handle first, derive metadata via fstat(fd), and verify post-open containment
-  vim.uv.fs_open(file, "r", 438, function(err, fd)
-    coroutine.resume(thread, fd, err)
-  end)
-  local fd = coroutine.yield() --- @type integer?
+  local fd = fs_util.open_read_async(file)
   if type(fd) ~= "number" then
     res:write_header(status.NOT_FOUND)
     return
   end
 
-  local fstat = fs_fstat_async(thread, fd)
+  local fstat = fs_util.fstat_async(fd)
   if not fstat or fstat.type ~= "file" then
     vim.uv.fs_close(fd, function() end)
     res:write_header(status.FORBIDDEN)
     return
   end
 
-  if not follow_symlinks then
-    local post_real = fs_realpath_async(thread, file)
-    local post_stat = post_real and fs_stat_async(thread, post_real) or nil
-    if
-      not post_real
-      or not util.relative_path(util.normalize_dir(post_real), real_root, true)
-      or (post_stat and fstat.ino and post_stat.ino and (post_stat.ino ~= fstat.ino or post_stat.dev ~= fstat.dev))
-    then
-      vim.uv.fs_close(fd, function() end)
-      res:write_header(status.FORBIDDEN)
-      return
-    end
+  if not follow_symlinks and not fs_util.verify_opened_containment_async(file, fstat, real_root) then
+    vim.uv.fs_close(fd, function() end)
+    res:write_header(status.FORBIDDEN)
+    return
   end
 
   req._resolved_file = file
@@ -307,7 +231,7 @@ local function serve_static(path, real_root, prewrite, opts, req, res)
     return
   end
 
-  local data = read_file_async(thread, fd, fstat.size)
+  local data = fs_util.read_fd_async(fd, fstat.size)
   vim.uv.fs_close(fd, function() end)
   if type(data) ~= "string" then
     res:write_header(status.INTERNAL_SERVER_ERROR)
@@ -340,25 +264,7 @@ return function(path, rootdir, prewrite, opts)
   util.validate("prewrite", prewrite, "function", true, "prelive.http.middleware.static_prewrite")
 
   local resolved_opts = opts or {}
-  local static_real_root = type(rootdir) == "string"
-      and util.normalize_dir(vim.uv.fs_realpath(vim.fs.normalize(rootdir)) or rootdir)
-    or nil
-  local cached_raw_root, cached_real_root
-
-  local function get_real_root()
-    if static_real_root then
-      return static_real_root
-    end
-    local raw = rootdir()
-    if type(raw) ~= "string" or raw == "" then
-      return nil
-    end
-    if raw ~= cached_raw_root then
-      cached_raw_root = raw
-      cached_real_root = util.normalize_dir(vim.uv.fs_realpath(vim.fs.normalize(raw)) or raw)
-    end
-    return cached_real_root
-  end
+  local get_real_root = fs_util.make_root_resolver(rootdir)
 
   --- @async
   return function(req, res, donext)

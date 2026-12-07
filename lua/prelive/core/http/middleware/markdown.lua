@@ -1,3 +1,4 @@
+local fs_util = require("prelive.core.http.util.fs")
 local status = require("prelive.core.http.status")
 local url = require("prelive.core.http.util.url")
 local util = require("prelive.util")
@@ -6,44 +7,11 @@ local INDEX_FILES = { "index.html", "index.htm" }
 local README_CANDIDATES = { "README.md", "readme.md", "Readme.md", "README.markdown" }
 
 --- @class prelive.http.middleware.MarkdownOpts
---- @field provider fun(abs_path: string, mode: "full"|"fragment"|"raw", ctx: { path_prefix: string, directory_id: integer, request_path: string }): (string?, string?, string?)
+--- @field provider fun(abs_path: string, mode: "full"|"fragment"|"raw", ctx: { path_prefix: string, directory_id: integer, request_path: string, root_dir?: string, follow_symlinks?: boolean }): (string?, string?, string?)
 --- @field directory_id integer
 --- @field extensions? string[]
 --- @field follow_symlinks? boolean
 --- @field csp? string
-
---- @async
-local function fs_stat_async(thread, filepath)
-  vim.uv.fs_stat(filepath, function(_, stat)
-    coroutine.resume(thread, stat)
-  end)
-  return coroutine.yield() --- @type uv.fs_stat.result?
-end
-
---- @async
-local function fs_realpath_async(thread, filepath)
-  vim.uv.fs_realpath(filepath, function(_, realpath)
-    coroutine.resume(thread, realpath)
-  end)
-  return coroutine.yield() --- @type string?
-end
-
-local function etag_matches(if_none_match, etag)
-  if not if_none_match or not etag then
-    return false
-  end
-  if if_none_match == "*" then
-    return true
-  end
-  local target = etag:gsub("^W/", "")
-  for token in if_none_match:gmatch("[^,]+") do
-    local cleaned = token:match("^%s*(.-)%s*$"):gsub("^W/", "")
-    if cleaned == target then
-      return true
-    end
-  end
-  return false
-end
 
 --- Markdown preview middleware placed upstream of `static`.
 --- Serves `.md`/`.markdown` files (and directory `README.md` when `index.html` is absent)
@@ -53,27 +21,9 @@ end
 --- @param opts prelive.http.middleware.MarkdownOpts
 --- @return prelive.http.MiddlewareHandler
 return function(path, rootdir, opts)
-  local static_real_root = type(rootdir) == "string"
-      and util.normalize_dir(vim.uv.fs_realpath(vim.fs.normalize(rootdir)) or rootdir)
-    or nil
-  local cached_raw_root, cached_real_root
+  local get_real_root = fs_util.make_root_resolver(rootdir)
   local follow_symlinks = opts.follow_symlinks == true
-  local extensions = opts.extensions or { "md", "markdown", "mkd" }
-
-  local function get_real_root()
-    if static_real_root then
-      return static_real_root
-    end
-    local raw = rootdir()
-    if type(raw) ~= "string" or raw == "" then
-      return nil
-    end
-    if raw ~= cached_raw_root then
-      cached_raw_root = raw
-      cached_real_root = util.normalize_dir(vim.uv.fs_realpath(vim.fs.normalize(raw)) or raw)
-    end
-    return cached_real_root
-  end
+  local extensions = opts.extensions or util.DEFAULT_MARKDOWN_EXTENSIONS
 
   --- @async
   return function(req, res, donext)
@@ -101,12 +51,11 @@ return function(path, rootdir, opts)
       return
     end
 
-    local thread = coroutine.running()
     local target_file = nil
 
     if util.is_markdown_file(abs_path, extensions) then
       if not follow_symlinks then
-        local real_target = fs_realpath_async(thread, abs_path)
+        local real_target = fs_util.realpath_async(abs_path)
         if real_target then
           real_target = util.normalize_dir(real_target)
           if not util.relative_path(real_target, real_root, true) then
@@ -123,7 +72,7 @@ return function(path, rootdir, opts)
       end
     else
       -- Check if directory has README.md (and no index.html)
-      local stat = fs_stat_async(thread, abs_path)
+      local stat = fs_util.stat_async(abs_path)
       if stat and stat.type == "directory" then
         if not vim.endswith(req.path, "/") then
           local loc = util.encode_url_path(req.path) .. "/" .. (req.query ~= "" and ("?" .. req.query) or "")
@@ -133,7 +82,7 @@ return function(path, rootdir, opts)
         end
 
         for i = 1, #INDEX_FILES do
-          local st = fs_stat_async(thread, vim.fs.joinpath(abs_path, INDEX_FILES[i]))
+          local st = fs_util.stat_async(vim.fs.joinpath(abs_path, INDEX_FILES[i]))
           if st and st.type == "file" then
             donext(req, res)
             return
@@ -142,10 +91,10 @@ return function(path, rootdir, opts)
 
         for i = 1, #README_CANDIDATES do
           local candidate = vim.fs.joinpath(abs_path, README_CANDIDATES[i])
-          local st = fs_stat_async(thread, candidate)
+          local st = fs_util.stat_async(candidate)
           if st and st.type == "file" then
             if not follow_symlinks then
-              local real_readme = fs_realpath_async(thread, candidate)
+              local real_readme = fs_util.realpath_async(candidate)
               if real_readme and util.relative_path(real_readme, real_root, true) then
                 target_file = util.normalize_dir(real_readme)
                 break
@@ -202,7 +151,7 @@ return function(path, rootdir, opts)
 
     if etag then
       res.headers:set("ETag", etag)
-      if etag_matches(req.headers:get("If-None-Match"), etag) then
+      if fs_util.etag_matches(req.headers:get("If-None-Match"), etag) then
         res:write_header(status.NOT_MODIFIED)
         return
       end

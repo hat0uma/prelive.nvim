@@ -119,7 +119,7 @@ function M.go(dir, file, go_opts)
     return nil
   end
 
-  if resolved_opts.bufnr and M._server.attach_buffer then
+  if resolved_opts.bufnr then
     M._server:attach_buffer(real_dir, resolved_opts.bufnr)
   end
 
@@ -284,13 +284,7 @@ function M.set_root(key_dir, new_serve_dir, opts)
   end
 
   local real_key_dir = util.resolve_dir(key_dir) or vim.fs.normalize(key_dir)
-  local real_new_dir, err = util.resolve_dir(new_serve_dir)
-  if not real_new_dir then
-    log.error("%s", err)
-    return false
-  end
-
-  return M._server:set_root(real_key_dir, real_new_dir, opts)
+  return M._server:set_root(real_key_dir, new_serve_dir, opts)
 end
 
 return M

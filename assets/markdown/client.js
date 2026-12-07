@@ -123,10 +123,16 @@
     if (oldErr) oldErr.remove();
   }
 
+  function isMermaidRenderStale(wrap, pre, source, themeName) {
+    const latestTheme = isDarkThemeActive() ? "dark" : "default";
+    const latestSource = pre.isConnected ? (pre.textContent || "").trim() : "";
+    return !wrap.isConnected || !pre.isConnected || latestSource !== source || latestTheme !== themeName;
+  }
+
   async function renderMermaidBlocks() {
     if (!config.mermaidSrc) return;
-    const blocks = container.querySelectorAll(".prelive-mermaid");
-    if (blocks.length === 0) return;
+    const initialBlocks = container.querySelectorAll(".prelive-mermaid");
+    if (initialBlocks.length === 0) return;
 
     if (isRenderingMermaid) {
       pendingMermaidRender = true;
@@ -136,8 +142,9 @@
     pendingMermaidRender = false;
 
     try {
-      const mermaidLib = await ensureMermaidLoaded();
-      const currentBlocks = container.querySelectorAll(".prelive-mermaid");
+      const wasLoaded = typeof window.mermaid !== "undefined" && typeof window.mermaid.render === "function";
+      const mermaidLib = wasLoaded ? window.mermaid : await ensureMermaidLoaded();
+      const currentBlocks = wasLoaded ? initialBlocks : container.querySelectorAll(".prelive-mermaid");
       if (currentBlocks.length === 0) return;
 
       if (!mermaidLib) {
@@ -196,9 +203,7 @@
           const result = await mermaidLib.render(id, source);
 
           // Discard stale async render if DOM or theme changed while awaiting
-          const latestTheme = isDarkThemeActive() ? "dark" : "default";
-          const latestSource = pre.isConnected ? (pre.textContent || "").trim() : "";
-          if (!wrap.isConnected || !pre.isConnected || latestSource !== source || latestTheme !== themeName) {
+          if (isMermaidRenderStale(wrap, pre, source, themeName)) {
             pendingMermaidRender = true;
             continue;
           }
@@ -213,16 +218,11 @@
           wrap.dataset.mermaidRendered = "true";
           mermaidState.set(wrap, { key: renderKey });
         } catch (err) {
-          const latestTheme = isDarkThemeActive() ? "dark" : "default";
-          const latestSource = pre.isConnected ? (pre.textContent || "").trim() : "";
-          if (!wrap.isConnected || !pre.isConnected || latestSource !== source || latestTheme !== themeName) {
+          if (isMermaidRenderStale(wrap, pre, source, themeName)) {
             pendingMermaidRender = true;
             continue;
           }
-          delete wrap.dataset.mermaidRendered;
-          mermaidState.delete(wrap);
-          const oldSvg = wrap.querySelector(".prelive-mermaid-svg");
-          if (oldSvg) oldSvg.remove();
+          clearMermaidOutput(wrap);
           const errBox = document.createElement("div");
           errBox.className = "prelive-mermaid-error";
           errBox.textContent = `Mermaid syntax error: ${err && err.message ? err.message : String(err)}`;

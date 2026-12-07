@@ -9,20 +9,7 @@ local util = require("prelive.util")
 --- @alias prelive.http.RequestHandler async fun(req:prelive.http.Request,res:prelive.http.Response)
 --- @alias prelive.http.MiddlewareHandler async fun(req:prelive.http.Request,res:prelive.http.Response,donext:prelive.http.RequestHandler)
 
---- Safe close libuv handles.
---- @vararg uv.uv_handle_t
-local function safe_close(...)
-  for _, handle in ipairs({ ... }) do
-    if handle and not handle:is_closing() then
-      pcall(function()
-        if handle.stop then
-          handle:stop()
-        end
-      end)
-      handle:close()
-    end
-  end
-end
+local safe_close = util.safe_close
 
 --- @class prelive.http.Server
 --- @field _addr string
