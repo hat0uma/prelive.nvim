@@ -5,112 +5,153 @@ local mime = require("prelive.core.http.util.mime")
 local util = require("prelive.util")
 local webbrowser = require("prelive.core.webbrowser")
 
+--- @class prelive.GoOpts
+--- @field watch? boolean
+--- @field open? boolean
+--- @field bufnr? integer
+
 --- @class prelive
 --- @field _server? prelive.PreLiveServer
 local M = {}
 
---- Setup `prelive`.
---- @param opts? prelive.Config
-function M.setup(opts)
-  if vim.fn.has("nvim-0.11") == 1 then
-    vim.validate("opts", opts, "table", true, "prelive.Config")
-  else
-    vim.validate({ opts = { opts, { "table", "nil" } } })
-  end
-  config.setup(opts or {})
-end
-
---- Start live.
---- Start the web server and begin serving files and watching for changes in the specified directory.
---- If the `file` is specified, open the file in the browser.
---- `file` must be in the `dir`.
---- @param dir string The directory to serve.
---- @param file? string The file to open. If nil, open the top page.
---- @param go_opts? { watch: boolean }
-function M.go(dir, file, go_opts)
-  if vim.fn.has("nvim-0.11") == 1 then
-    vim.validate("dir", dir, "string", false)
-    vim.validate("file", file, "string", true)
-    vim.validate("go_opts", go_opts, "table", true, "{ watch: boolean }")
-  else
-    vim.validate({
-      dir = { dir, "string" },
-      file = { file, { "string", "nil" } },
-      go_opts = { go_opts, { "table", "nil" } },
-    })
-  end
-
-  local opts = config.get()
-  go_opts = go_opts or { watch = true }
-
-  -- check directory exists.
-  local result, err = vim.uv.fs_realpath(vim.fs.normalize(dir)) -- normalize for expand ~
-  if not result then
-    log.error(err or (dir .. " is not found."))
-    return
-  end
-
-  dir = result
-  if vim.fn.isdirectory(dir) == 0 then
-    log.error("Not a Directory %s", dir)
-    return
-  end
-
-  if file and file ~= "" then
-    if not util.is_absolute_path(file) then
-      file = vim.fs.joinpath(dir, file)
-    end
-
-    -- check file exists.
-    result, err = vim.uv.fs_realpath(vim.fs.normalize(file))
-    if not result then
-      log.error(err or (file .. " is not found."))
-      return
-    end
-
-    -- check `file` is in the `dir`
-    if result:sub(1, dir:len()) == dir then
-      file = result:sub(#dir + 1)
-    else
-      log.warn("The file is not in the directory. Open the top page.")
-      file = nil
-    end
-  end
-
-  -- start the server.
-  if not M._server then
-    M._server = PreLiveServer:new(opts.server.host, opts.server.port, opts.http)
-    if not M._server:start_serve() then
-      M._server:close()
-      M._server = nil
-      return
-    end
-  end
-  local top_page = M._server:add_directory(dir, go_opts.watch)
-  if not top_page then
-    return
-  end
-
-  -- open the browser
-  -- if file is html, open the file page. Otherwise, open the top page.
-  local url = top_page
-  if file and file ~= "" then
-    local ext = vim.fn.fnamemodify(file, ":e")
-    local mime_type = mime.from_extension(ext)
-    if mime_type == "text/html" then
-      url = vim.fs.joinpath(url, (file:gsub("\\", "/")))
-    end
-  end
+local function open_browser(url, opts)
+  local allowed_hosts = {
+    [opts.server.host:lower()] = true,
+    ["127.0.0.1"] = true,
+    ["localhost"] = true,
+    ["::1"] = true,
+  }
   webbrowser.open_system(url, function(obj)
     if obj.code ~= 0 then
       log.error("Failed to open the browser: %s", obj.stderr)
     end
-  end)
+  end, { allowed_hosts = allowed_hosts })
 end
 
----Select a served directory.
---- @param prompt string The prompt message.
---- @param on_select fun(selected: { dir: string, url: string })
+local function is_direct_preview_file(file, opts)
+  local ext = util.get_extension(file)
+  if mime.from_extension(ext) == "text/html" then
+    return true
+  end
+  if opts.markdown.enabled and util.is_markdown_file(file, opts.markdown.extensions) then
+    return true
+  end
+  return false
+end
+
+local function build_preview_url(top_page, relpath, opts)
+  if not relpath or relpath == "" then
+    return top_page
+  end
+  if not is_direct_preview_file(relpath, opts) then
+    return top_page
+  end
+  local base = top_page:gsub("/+$", "")
+  return base .. "/" .. util.encode_url_path(relpath)
+end
+
+--- Setup `prelive`.
+--- @param opts? prelive.Config
+function M.setup(opts)
+  util.validate("opts", opts, "table", true, "prelive.Config")
+  config.setup(opts or {})
+end
+
+--- Start live server and open preview URL in browser.
+--- Backward-compatible with `M.go(dir, file, { watch = boolean })`.
+--- @param dir string
+--- @param file? string
+--- @param go_opts? prelive.GoOpts
+--- @return string? url
+function M.go(dir, file, go_opts)
+  util.validate("dir", dir, "string", false)
+  util.validate("file", file, "string", true)
+  util.validate("go_opts", go_opts, "table", true, "prelive.GoOpts")
+
+  local opts = config.get()
+  local resolved_opts = vim.tbl_extend("force", {
+    watch = true,
+    open = true,
+  }, go_opts or {})
+
+  local real_dir, dir_err = util.resolve_dir(dir)
+  if not real_dir then
+    log.error("%s", dir_err)
+    return nil
+  end
+
+  local relpath --- @type string?
+  if file and file ~= "" then
+    local real_file, file_err = util.resolve_file(file, real_dir)
+    if not real_file then
+      log.error("%s", file_err)
+      return nil
+    end
+
+    relpath = util.relative_path(real_file, real_dir, false)
+    if not relpath then
+      log.warn("The file is not in the directory. Open the top page.")
+    end
+  end
+
+  if not M._server then
+    M._server = PreLiveServer:new(opts.server.host, opts.server.port, opts)
+    if not M._server:start_serve() then
+      M._server:close()
+      M._server = nil
+      return nil
+    end
+  end
+
+  local top_page = M._server:add_directory(real_dir, resolved_opts.watch)
+  if not top_page then
+    return nil
+  end
+
+  if resolved_opts.bufnr and M._server.attach_buffer then
+    M._server:attach_buffer(real_dir, resolved_opts.bufnr)
+  end
+
+  local url = build_preview_url(top_page, relpath, opts)
+  if resolved_opts.open then
+    open_browser(url, opts)
+  end
+  return url
+end
+
+--- Preview a Neovim buffer directly (ideal for Markdown & HTML files).
+--- @param bufnr? integer
+--- @param go_opts? prelive.GoOpts
+--- @return string? url
+function M.preview_buffer(bufnr, go_opts)
+  util.validate("bufnr", bufnr, "number", true, "integer")
+  util.validate("go_opts", go_opts, "table", true, "prelive.GoOpts")
+
+  bufnr = (bufnr == nil or bufnr == 0) and vim.api.nvim_get_current_buf() or bufnr
+  if not vim.api.nvim_buf_is_valid(bufnr) then
+    log.error("Invalid buffer: %d", bufnr)
+    return nil
+  end
+
+  local buf_name = vim.api.nvim_buf_get_name(bufnr)
+  if buf_name == "" then
+    log.warn("Buffer has no file path. Save the buffer first to preview.")
+    return nil
+  end
+
+  local real_file, err = util.resolve_file(buf_name)
+  if not real_file then
+    log.error("%s", err)
+    return nil
+  end
+
+  local cwd = util.resolve_dir(vim.uv.cwd() or ".")
+  local serve_dir = (cwd and util.relative_path(real_file, cwd, false)) and cwd or vim.fs.dirname(real_file)
+
+  local merged_opts = vim.tbl_extend("force", { bufnr = bufnr }, go_opts or {})
+  return M.go(serve_dir, real_file, merged_opts)
+end
+
 local function select_served_directories(prompt, on_select)
   if not M._server then
     log.warn("The server is not running.")
@@ -123,36 +164,28 @@ local function select_served_directories(prompt, on_select)
     return
   end
 
-  -- calculate the width of the url for formatting.
-  local create_format_item = function()
-    local url_width = 0
-    for _, dir in ipairs(directories) do
-      url_width = math.max(url_width, vim.fn.strdisplaywidth(dir.url))
-    end
-    return function(item)
-      return string.format("%-" .. url_width .. "s    %s", item.url, item.dir)
-    end
+  local url_width = 0
+  for _, item in ipairs(directories) do
+    url_width = math.max(url_width, vim.fn.strdisplaywidth(item.url))
   end
+  local fmt = "%-" .. url_width .. "s    %s"
 
-  --- Select a directory and call on_select.
   vim.ui.select(directories, {
     prompt = prompt,
-    format_item = create_format_item(),
+    format_item = function(item)
+      return string.format(fmt, item.url, item.dir)
+    end,
   }, function(selected)
-    if not selected then
-      return
+    if selected then
+      on_select(selected)
     end
-    on_select(selected)
   end)
 end
 
 function M.status()
+  local opts = config.get()
   select_served_directories("Select a directory to open.", function(selected)
-    webbrowser.open_system(selected.url, function(obj)
-      if obj.code ~= 0 then
-        log.error("Failed to open the browser: %s", obj.stderr)
-      end
-    end)
+    open_browser(selected.url, opts)
   end)
 end
 
@@ -162,65 +195,49 @@ function M.select_close()
   end)
 end
 
----Stop serving the directory. if the directory is not specified, stop all.
+--- Stop serving the directory. If `dir` is nil, stop all.
 --- @param dir? string
 function M.close(dir)
-  if vim.fn.has("nvim-0.11") == 1 then
-    vim.validate("dir", dir, "string", true)
-  else
-    vim.validate({ dir = { dir, { "string", "nil" } } })
-  end
+  util.validate("dir", dir, "string", true)
   if not M._server then
     log.warn("The server is not running.")
     return
   end
 
-  --- Stop all.
   if not dir then
     M._server:close()
     M._server = nil
     return
   end
 
-  --- Stop the specified directory.
-  M._server:remove_directory(dir)
-  local directories = M._server:get_served_directories()
-  if #directories == 0 then
+  local real_dir = util.resolve_dir(dir) or vim.fs.normalize(dir)
+  M._server:remove_directory(real_dir)
+  if #M._server:get_served_directories() == 0 then
     M._server:close()
     M._server = nil
   end
 end
 
 function M.open_log()
-  vim.cmd.tabedit(config.LOG_FILE_PATH)
+  vim.cmd.tabedit(vim.fn.fnameescape(config.LOG_FILE_PATH))
 end
 
---- Reload the page.
---- Use this when you want to reload the page regardless of whether there are changes.
---- This is intended to be used when `{watch = false}` is specified with `go()`.
---- Please specify the directory you specified with `go()` for `dir`.
---- @param dir string The
+--- Force reload a served directory.
+--- @param dir? string
 function M.reload(dir)
+  util.validate("dir", dir, "string", true)
   if not M._server then
     log.warn("The server is not running.")
     return
   end
 
-  -- check directory exists.
-  local result, err
-  result, err = vim.uv.fs_realpath(vim.fs.normalize(dir)) -- normalize for expand ~
-  if not result then
-    log.error(err or (dir .. " is not found."))
+  local real_dir, err = util.resolve_dir(dir or vim.uv.cwd() or ".")
+  if not real_dir then
+    log.error("%s", err)
     return
   end
 
-  dir = result
-  if vim.fn.isdirectory(dir) == 0 then
-    log.error("Not a Directory %s", dir)
-    return
-  end
-
-  M._server:notify_update(dir)
+  M._server:notify_update(real_dir)
 end
 
 return M

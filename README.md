@@ -1,15 +1,21 @@
 # prelive.nvim
 
-`prelive.nvim` is a simple luv-based development server with live reloading for Neovim.
+`prelive.nvim` is a simple luv-based development server with live reloading and built-in Markdown preview for Neovim.
 
 ![prelive](https://github.com/user-attachments/assets/bc9b5ee5-22c8-4137-93c1-f0d964b67c72)
 
 ## ✨ Features
 
-- Provides a file server with automatic reloading functionality, ensuring your changes are immediately reflected in the browser.
-- Implemented in Lua using `vim.uv`, eliminating the need for Node.js or other external tools.
-- Requests are processed asynchronously, so they won't interrupt your editing.
-- Offers an API for integration with other plugins, allowing you to build more advanced workflows.
+- **Instant SSE live reloading**: Event-driven Server-Sent Events (`/events/{id}`) with multi-tab broadcast, automatic reconnect, and hybrid `fs_event`/adaptive polling file watcher.
+- **Built-in offline Markdown (GFM) preview**: Pure-Lua GFM renderer with zero external dependencies (no Node.js or pandoc required), featuring:
+  - Live unsaved buffer sync (`TextChanged`/`TextChangedI`) with zero-flicker DOM patching and scroll preservation.
+  - Smooth cursor-line scroll sync (`CursorMoved`/`CursorMovedI` via `data-source-line`).
+  - Offline Tree-sitter syntax highlighting for fenced code blocks (automatically uses installed Neovim parsers).
+  - Browser UI theme toggle (**Auto / Light / Dark**, persisted in `localStorage`) and hover **Copy** button on code blocks.
+  - Automatic `README.md` rendering when `index.html` is absent, plus `?raw=1` and `?fragment=1` endpoints.
+- **Asynchronous & non-blocking**: Implemented in Lua using `vim.uv`, keeping Neovim's UI responsive.
+- **Security hardened by default**: Loopback-only binding, DNS rebinding `Host` validation, strict CSP and security headers, symlink/path-traversal protection, and XSS-safe Markdown escaping.
+- **Plugin-friendly Lua API**: Easy integration with other Neovim plugins and workflows.
 
 > [!IMPORTANT]
 > For security reasons, it is recommended to use this plugin only in a trusted environment.
@@ -30,6 +36,7 @@ lazy.nvim:
   opts = {},
   cmd = {
     "PreLiveGo",
+    "PreLiveReload",
     "PreLiveStatus",
     "PreLiveClose",
     "PreLiveCloseAll",
@@ -53,7 +60,7 @@ The `setup` function accepts a table with the following options:
 require('prelive').setup {
   server = {
     --- The host to bind the server to.
-    --- It is strongly recommended not to expose it to the external network.
+    --- Non-loopback hosts fall back to "127.0.0.1" (with a warning) unless `security.allow_remote = true`.
     host = "127.0.0.1",
 
     --- The port to bind the server to.
@@ -62,47 +69,112 @@ require('prelive').setup {
   },
 
   http = {
-    --- maximum number of pending connections.
-    --- If the number of pending connections is greater than this value, the client will receive ECONNREFUSED.
+    --- Maximum number of pending connections.
     --- @type integer
-    tcp_max_backlog = 16,
+    tcp_max_backlog = 128,
 
-    --- tcp recv buffer size.
-    --- The size of the buffer used to receive data from the client.
-    --- This value is used for `vim.uv.recv_buffer_size()`.
+    --- TCP recv buffer size in bytes.
     --- @type integer
-    tcp_recv_buffer_size = 1024,
+    tcp_recv_buffer_size = 64 * 1024,
 
-    --- http keep-alive timeout in milliseconds.
-    --- If the client does not send a new request within this time, the server will close the connection.
+    --- Maximum concurrent client connections.
+    --- @type integer
+    max_connections = 64,
+
+    --- HTTP keep-alive timeout in milliseconds.
     --- @type integer
     keep_alive_timeout = 60 * 1000,
 
-    --- request body size limit
-    --- If the request body size exceeds this value, the server will return 413 Payload Too Large.
+    --- Request body size limit (returns 413 Payload Too Large when exceeded).
     --- @type integer
     max_body_size = 1024 * 1024 * 1,
 
-    --- request line size limit
-    --- The request line consists of the request method, request URI, and HTTP version.
-    --- If the request line size exceeds this value, the server will return 414 URI Too Long.
+    --- Request line size limit (returns 414 URI Too Long when exceeded).
     --- @type integer
     max_request_line_size = 1024 * 4,
 
-    --- header field size limit (key + value)
-    --- If the size of a header field exceeds this value, the server will return 431 Request Header Fields Too Large.
+    --- Header field size limit (`key + value`, returns 431 when exceeded).
     --- @type integer
     max_header_field_size = 1024 * 4,
 
-    --- max header count.
-    --- If the number of header fields exceeds this value, the server will return 431 Request Header Fields Too Large.
+    --- Max header count (returns 431 when exceeded).
     --- @type integer
     max_header_num = 100,
 
-    --- max chunk-ext size limit for chunked body
-    --- If the size of a chunk-ext exceeds this value, the server will return 400 Bad Request.
+    --- Max chunk-ext size limit for chunked body (returns 400 when exceeded).
     --- @type integer
     max_chunk_ext_size = 1024 * 1,
+  },
+
+  markdown = {
+    --- Enable built-in Markdown preview rendering.
+    --- @type boolean
+    enabled = true,
+
+    --- File extensions treated as Markdown (case-insensitive).
+    --- @type string[]
+    extensions = { "md", "markdown", "mkd" },
+
+    --- Sync unsaved Neovim buffer edits to the preview in real time.
+    --- @type boolean
+    live_buffer_sync = true,
+
+    --- Debounce interval (ms) for live buffer sync updates.
+    --- @type integer
+    live_sync_debounce = 80,
+
+    --- Initial preview color theme: "auto" (prefers-color-scheme), "light", or "dark".
+    --- Can also be switched from the browser UI toggle.
+    --- @type "auto" | "light" | "dark"
+    theme = "auto",
+
+    --- Allow raw HTML tags inside Markdown (false by default to prevent XSS).
+    --- @type boolean
+    allow_raw_html = false,
+
+    --- Allow remote `https:` images in the Markdown preview CSP.
+    --- @type boolean
+    allow_remote_images = true,
+
+    --- Synchronize browser scroll position with the Neovim cursor line.
+    --- @type boolean
+    sync_scroll = true,
+
+    --- Enable offline Tree-sitter syntax highlighting for fenced code blocks.
+    --- @type boolean
+    highlight = true,
+  },
+
+  security = {
+    --- Allow binding to non-loopback hosts (e.g. "0.0.0.0").
+    --- @type boolean
+    allow_remote = false,
+
+    --- Enforce Host header allowlist (DNS rebinding protection).
+    --- @type boolean
+    validate_host = true,
+
+    --- Allow serving symlinks that resolve outside the served root directory.
+    --- @type boolean
+    follow_symlinks = false,
+  },
+
+  watcher = {
+    --- Watch mode: "hybrid" (parent-dir fs_event + adaptive poll fallback) or "poll".
+    --- @type "hybrid" | "poll"
+    mode = "hybrid",
+
+    --- Base/minimum polling interval in milliseconds.
+    --- @type integer
+    polling_interval = 150,
+
+    --- Maximum adaptive polling interval in milliseconds.
+    --- @type integer
+    max_polling_interval = 1000,
+
+    --- Debounce window in milliseconds for coalescing file updates.
+    --- @type integer
+    debounce_ms = 50,
   },
 
   log = {
@@ -126,29 +198,26 @@ require('prelive').setup {
 
 ### Commands
 
-- `:PreLiveGo [dir] [file]`: Start the server and open the specified file in the browser. If no arguments are provided, the current working directory (cwd) is served and the current buffer file is opened in the browser.
+- `:PreLiveGo [dir] [file]`: Start the server and open the specified directory or file (`.html`, `.md`, `.markdown`, etc.) in the browser. With 0 arguments, previews the current buffer (serving cwd if inside cwd, or the file's parent directory). With 1 file argument, automatically serves its parent directory and opens the file.
+- `:PreLiveReload [dir]`: Force reload a served directory (defaults to cwd).
 - `:PreLiveStatus`: Show the status of the served directories and open one in the browser.
 - `:PreLiveClose`: Select a directory to stop serving.
-- `:PreLiveCloseAll`: Stop serving all directory.
+- `:PreLiveCloseAll`: Stop serving all directories.
 - `:PreLiveLog`: Open the log file in a new tab.
 
 ### Example
 
-Start the server with the current working directory and open the current buffer file in the browser:
+Preview the current buffer (HTML or Markdown):
 
 ```vim
 :PreLiveGo
 ```
 
-Start the server and serve a specific directory:
+Start the server and serve a specific directory or file:
 
 ```vim
 :PreLiveGo ./folder
-```
-
-Serve a specific file and open it in the browser:
-
-```vim
+:PreLiveGo ./docs/README.md
 :PreLiveGo ./folder file.html
 ```
 
@@ -160,26 +229,35 @@ The following functions are available for use in Lua:
 local prelive = require('prelive')
 
 -- Start the server and open the specified file in the browser.
--- If { watch = false }, the server will not watch the file for changes. in this case, you need to call `prelive.reload` manually.
-local opts = { watch = true }
-prelive.go(dir, file, opts)
+-- Returns the opened preview URL (or nil on failure).
+local opts = { watch = true, open = true, bufnr = 0 }
+local url = prelive.go(dir, file, opts)
+
+-- Preview a Neovim buffer directly (0 or nil for current buffer).
+prelive.preview_buffer(0)
 
 -- Show the status of the served directories and open one in the browser.
 prelive.status()
 
--- Select a directory to stop serving. (using `vim.ui.select`)
+-- Select a directory to stop serving (using `vim.ui.select`).
 prelive.select_close()
 
--- Stop serving the specified directory.If no arguments are provided, It stops all.
+-- Stop serving the specified directory. If no arguments are provided, stops all.
 prelive.close()
 
 -- Open the log file in a new tab.
 prelive.open_log()
 
--- Force reload the served directory.
+-- Force reload the served directory (defaults to cwd when omitted).
 prelive.reload(dir)
 ```
 
 ## 🤝 Contributing
 
 Contributions are welcome! Please open an issue or submit a pull request on GitHub.
+
+To run the test suite locally without external plugins:
+
+```sh
+nvim --headless --clean -u NONE -c "luafile tests/runner.lua"
+```

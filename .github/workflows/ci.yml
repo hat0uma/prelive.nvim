@@ -6,33 +6,46 @@ on:
     branches:
       - main
 
+# Every job in this workflow is read-only. It runs code from pull requests,
+# so it must never be granted write access.
+permissions:
+  contents: read
+
 jobs:
   stylua:
     name: Check code style
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: JohnnyMorganz/stylua-action@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: JohnnyMorganz/stylua-action@76fd70c03e6340ceaf673366712db9b20560b402 # v5.0.0
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
-          version: latest
-          args: --config-path=.stylua.toml ./lua ./tests ./plugin
-      - uses: stefanzweifel/git-auto-commit-action@v4
-        with:
-          commit_message: "style(format): fix code style"
-          branch: ${{ github.head_ref }}
+          version: 2.6.0
+          args: --check --config-path=.stylua.toml ./lua ./tests ./plugin
 
   selene:
     name: Lint code
     runs-on: ubuntu-latest
+    env:
+      SELENE_VERSION: 0.33.0
+      SELENE_SHA256: 713a9c35758e51ca008a00f6fdc2bdfe36504a04212f06e63013fa5a6fe41168
     steps:
-      - uses: actions/checkout@v2
-      - uses: NTBBloodbath/selene-action@v1.0.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-          args: --color always ./lua ./tests ./plugin
+          persist-credentials: false
+      - name: Install selene
+        run: |
+          curl -fsSL -o selene.zip "https://github.com/Kampfkarren/selene/releases/download/${SELENE_VERSION}/selene-${SELENE_VERSION}-linux.zip"
+          echo "${SELENE_SHA256}  selene.zip" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/selene"
+          unzip -q selene.zip -d "$RUNNER_TEMP/selene"
+          rm selene.zip
+          chmod +x "$RUNNER_TEMP/selene/selene"
+          echo "$RUNNER_TEMP/selene" >> "$GITHUB_PATH"
+      - name: Run selene
+        run: selene --color always ./lua ./tests ./plugin
 
   tests:
     name: Run tests
@@ -41,16 +54,23 @@ jobs:
       matrix:
         # neovim_version: ["nightly"]
         neovim_version: ["v0.10.1"]
+    env:
+      PLENARY_SHA: 74b06c6c75e4eeb3108ec01852001636d85a932b
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Prepare plenary
         run: |
-          git clone --depth 1 https://github.com/nvim-lua/plenary.nvim ~/.local/share/nvim/site/pack/vendor/start/plenary.nvim
+          dest=~/.local/share/nvim/site/pack/vendor/start/plenary.nvim
+          git init -q "$dest"
+          git -C "$dest" fetch -q --depth 1 https://github.com/nvim-lua/plenary.nvim "$PLENARY_SHA"
+          git -C "$dest" checkout -q FETCH_HEAD
           ln -s "$(pwd)" ~/.local/share/nvim/site/pack/vendor/start
 
       - name: Setup neovim
-        uses: rhysd/action-setup-vim@v1
+        uses: rhysd/action-setup-vim@febef33995d6649302e9d88dda81e071b68f16a7 # v1.6.1
         with:
           neovim: true
           version: ${{ matrix.neovim_version }}

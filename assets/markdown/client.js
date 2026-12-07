@@ -1,0 +1,358 @@
+(() => {
+  "use strict";
+
+  const root = document.getElementById("prelive-root");
+  const container = document.getElementById("markdown-body");
+  const statusEl = document.getElementById("prelive-status");
+  const statusTextEl = document.getElementById("prelive-status-text");
+  const themeBtn = document.getElementById("prelive-theme-toggle");
+  if (!root || !container) return;
+
+  // Theme switcher (Auto / Light / Dark) persisted in localStorage
+  const THEME_STORAGE_KEY = "prelive-md-theme";
+  const THEME_ORDER = ["auto", "light", "dark"];
+  const THEME_LABELS = { auto: "◐ Auto", light: "☀ Light", dark: "☾ Dark" };
+
+  function readSavedTheme() {
+    try {
+      const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
+      if (saved === "auto" || saved === "light" || saved === "dark") return saved;
+    } catch (_err) {}
+    const initial = document.documentElement.dataset.theme;
+    return (initial === "light" || initial === "dark") ? initial : "auto";
+  }
+
+  function applyTheme(mode, persist) {
+    if (mode === "light" || mode === "dark") {
+      document.documentElement.dataset.theme = mode;
+    } else {
+      delete document.documentElement.dataset.theme;
+      mode = "auto";
+    }
+    if (themeBtn) {
+      themeBtn.textContent = THEME_LABELS[mode];
+      themeBtn.dataset.themeMode = mode;
+      themeBtn.setAttribute("aria-label", `Theme: ${mode} (click to switch)`);
+    }
+    if (persist) {
+      try { window.localStorage.setItem(THEME_STORAGE_KEY, mode); } catch (_err) {}
+    }
+  }
+
+  let currentTheme = readSavedTheme();
+  applyTheme(currentTheme, false);
+  if (themeBtn) {
+    themeBtn.addEventListener("click", () => {
+      const idx = THEME_ORDER.indexOf(currentTheme);
+      currentTheme = THEME_ORDER[(idx + 1) % THEME_ORDER.length];
+      applyTheme(currentTheme, true);
+    });
+  }
+
+  const config = {
+    eventsUrl: root.dataset.eventsUrl || "",
+    fragmentUrl: root.dataset.fragmentUrl || "",
+    syncScroll: root.dataset.syncScroll !== "false",
+  };
+
+  let lastEtag = root.dataset.etag || "";
+  const reducedMotionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
+
+  function setStatus(state, label) {
+    if (!statusEl || !statusTextEl) return;
+    statusEl.dataset.state = state;
+    statusTextEl.textContent = label;
+  }
+
+  function captureScrollAnchor() {
+    const scrollY = window.scrollY;
+    if (scrollY <= 2) return { atTop: true, scrollY: 0, line: null, offsetTop: 0 };
+    const candidates = container.querySelectorAll("[data-source-line]");
+    for (let i = 0; i < candidates.length; i++) {
+      const el = candidates[i];
+      const rect = el.getBoundingClientRect();
+      if (rect.bottom >= 0) {
+        return { atTop: false, scrollY, line: el.getAttribute("data-source-line"), offsetTop: rect.top };
+      }
+    }
+    return { atTop: false, scrollY, line: null, offsetTop: 0 };
+  }
+
+  function restoreScrollAnchor(anchor) {
+    if (!anchor) return;
+    if (anchor.atTop) { window.scrollTo(0, 0); return; }
+    if (anchor.line !== null) {
+      const target = container.querySelector(`[data-source-line="${CSS.escape(anchor.line)}"]`);
+      if (target) {
+        const delta = target.getBoundingClientRect().top - anchor.offsetTop;
+        if (Math.abs(delta) > 1) window.scrollBy(0, delta);
+        return;
+      }
+    }
+    window.scrollTo(0, anchor.scrollY);
+  }
+
+  function syncAttributes(oldEl, newEl) {
+    for (let i = oldEl.attributes.length - 1; i >= 0; i--) {
+      const name = oldEl.attributes[i].name;
+      if (name === "open" && oldEl.tagName === "DETAILS") continue;
+      if (!newEl.hasAttribute(name)) oldEl.removeAttribute(name);
+    }
+    for (let i = 0; i < newEl.attributes.length; i++) {
+      const { name, value } = newEl.attributes[i];
+      if (oldEl.getAttribute(name) !== value) oldEl.setAttribute(name, value);
+    }
+  }
+
+  function morphNode(oldNode, newNode) {
+    if (oldNode.nodeType !== newNode.nodeType ||
+        (oldNode.nodeType === Node.ELEMENT_NODE && oldNode.tagName !== newNode.tagName)) {
+      oldNode.replaceWith(newNode.cloneNode(true));
+      return;
+    }
+    if (oldNode.nodeType === Node.TEXT_NODE || oldNode.nodeType === Node.COMMENT_NODE) {
+      if (oldNode.nodeValue !== newNode.nodeValue) oldNode.nodeValue = newNode.nodeValue;
+      return;
+    }
+    if (oldNode.nodeType !== Node.ELEMENT_NODE) return;
+    if (oldNode.isEqualNode(newNode)) return;
+
+    const keepScroll = oldNode.tagName === "PRE" || oldNode.tagName === "TABLE";
+    const prevScrollLeft = keepScroll ? oldNode.scrollLeft : 0;
+    syncAttributes(oldNode, newNode);
+    morphChildren(oldNode, newNode);
+    if (keepScroll && prevScrollLeft > 0) oldNode.scrollLeft = prevScrollLeft;
+  }
+
+  function morphChildren(oldParent, newParent) {
+    const oldNodes = Array.from(oldParent.childNodes).filter(
+      (n) => !(n.nodeType === Node.ELEMENT_NODE && n.classList.contains("prelive-copy-btn"))
+    );
+    const newNodes = Array.from(newParent.childNodes);
+    const maxLen = Math.max(oldNodes.length, newNodes.length);
+    for (let i = 0; i < maxLen; i++) {
+      if (!newNodes[i] && oldNodes[i]) oldNodes[i].remove();
+      else if (newNodes[i] && !oldNodes[i]) oldParent.appendChild(newNodes[i].cloneNode(true));
+      else if (oldNodes[i] && newNodes[i]) morphNode(oldNodes[i], newNodes[i]);
+    }
+  }
+
+  let isFetching = false;
+  let pendingUpdate = false;
+  let rafApplyId = 0;
+
+  async function fetchAndPatch() {
+    if (!config.fragmentUrl) return;
+    if (isFetching) { pendingUpdate = true; return; }
+    isFetching = true;
+    pendingUpdate = false;
+
+    try {
+      const headers = { Accept: "text/html" };
+      if (lastEtag) headers["If-None-Match"] = lastEtag;
+      const res = await fetch(config.fragmentUrl, { method: "GET", cache: "no-store", headers });
+      if (res.status === 304) return;
+      if (!res.ok) return;
+      const nextEtag = res.headers.get("ETag");
+      if (nextEtag) lastEtag = nextEtag;
+
+      const html = await res.text();
+      const doc = new DOMParser().parseFromString(`<div id="__prelive_tmp__">${html}</div>`, "text/html");
+      const nextRoot = doc.getElementById("__prelive_tmp__");
+      if (!nextRoot) return;
+
+      if (rafApplyId) cancelAnimationFrame(rafApplyId);
+      rafApplyId = requestAnimationFrame(() => {
+        rafApplyId = 0;
+        const anchor = captureScrollAnchor();
+        morphChildren(container, nextRoot);
+        enhanceCodeBlocks();
+        restoreScrollAnchor(anchor);
+      });
+    } catch (_err) {
+      // Non-fatal; next event or reconnect will recover
+    } finally {
+      isFetching = false;
+      if (pendingUpdate) fetchAndPatch();
+    }
+  }
+
+  let pendingCursorLine = null;
+  let cursorRafId = 0;
+  let lastActiveEl = null;
+  let flashTimerId = 0;
+
+  function scrollToSourceLine(targetLine) {
+    if (!config.syncScroll || !Number.isFinite(targetLine) || targetLine < 1) return;
+    const nodes = container.querySelectorAll("[data-source-line]");
+    const entries = [];
+    for (let i = 0; i < nodes.length; i++) {
+      const n = Number(nodes[i].getAttribute("data-source-line"));
+      if (Number.isFinite(n)) entries.push({ line: n, el: nodes[i] });
+    }
+    if (entries.length === 0) return;
+
+    let lo = 0, hi = entries.length - 1, idx = 0;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (entries[mid].line <= targetLine) { idx = mid; lo = mid + 1; }
+      else hi = mid - 1;
+    }
+
+    const curr = entries[idx];
+    const next = entries[idx + 1];
+    const currTop = curr.el.getBoundingClientRect().top + window.scrollY;
+    let targetY = currTop;
+    if (next && next.line > curr.line && targetLine > curr.line) {
+      const nextTop = next.el.getBoundingClientRect().top + window.scrollY;
+      const ratio = Math.min(1, (targetLine - curr.line) / (next.line - curr.line));
+      targetY = currTop + (nextTop - currTop) * ratio;
+    }
+
+    const scrollTarget = Math.max(0, Math.round(targetY - window.innerHeight * 0.3));
+    if (Math.abs(window.scrollY - scrollTarget) >= 8) {
+      window.scrollTo({ top: scrollTarget, behavior: reducedMotionQuery.matches ? "auto" : "smooth" });
+    }
+
+    if (lastActiveEl && lastActiveEl !== curr.el) lastActiveEl.classList.remove("prelive-cursor-active");
+    curr.el.classList.add("prelive-cursor-active");
+    lastActiveEl = curr.el;
+    if (flashTimerId) clearTimeout(flashTimerId);
+    flashTimerId = setTimeout(() => {
+      if (lastActiveEl) lastActiveEl.classList.remove("prelive-cursor-active");
+    }, 900);
+  }
+
+  function scheduleCursorSync(line) {
+    pendingCursorLine = line;
+    if (cursorRafId) return;
+    cursorRafId = requestAnimationFrame(() => {
+      cursorRafId = 0;
+      if (pendingCursorLine !== null) {
+        const lineToSync = pendingCursorLine;
+        pendingCursorLine = null;
+        scrollToSourceLine(lineToSync);
+      }
+    });
+  }
+
+  const BACKOFF_BASE_MS = 500;
+  const BACKOFF_MAX_MS = 15000;
+  let eventSource = null;
+  let retryAttempt = 0;
+  let retryTimerId = 0;
+  let shutdown = false;
+
+  function closeEventSource() {
+    if (eventSource) { eventSource.close(); eventSource = null; }
+  }
+
+  function scheduleReconnect() {
+    if (shutdown || retryTimerId) return;
+    const exp = Math.min(BACKOFF_MAX_MS, BACKOFF_BASE_MS * Math.pow(2, retryAttempt));
+    const delay = Math.round(exp * (0.8 + Math.random() * 0.4));
+    retryAttempt = Math.min(retryAttempt + 1, 10);
+    setStatus("reconnecting", `Reconnecting (${(delay / 1000).toFixed(1)}s)`);
+    retryTimerId = setTimeout(() => { retryTimerId = 0; connect(); }, delay);
+  }
+
+  function connect() {
+    if (shutdown || !config.eventsUrl) return;
+    closeEventSource();
+    const es = new EventSource(config.eventsUrl);
+    eventSource = es;
+
+    es.addEventListener("open", () => {
+      const wasReconnect = retryAttempt > 0;
+      retryAttempt = 0;
+      setStatus("connected", "Live");
+      if (wasReconnect) fetchAndPatch();
+    });
+
+    es.addEventListener("reload", () => {
+      fetchAndPatch();
+    });
+
+    es.addEventListener("cursor", (ev) => {
+      try {
+        const payload = JSON.parse(ev.data || "{}");
+        if (typeof payload.line === "number") scheduleCursorSync(payload.line);
+      } catch (_err) {}
+    });
+
+    es.addEventListener("shutdown", () => {
+      shutdown = true;
+      closeEventSource();
+      setStatus("disconnected", "Stopped");
+    });
+
+    es.addEventListener("error", () => {
+      closeEventSource();
+      scheduleReconnect();
+    });
+  }
+
+  window.addEventListener("pagehide", closeEventSource);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && !eventSource && !shutdown) {
+      if (retryTimerId) { clearTimeout(retryTimerId); retryTimerId = 0; }
+      retryAttempt = 0;
+      connect();
+    }
+  });
+
+  async function copyText(text) {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      await navigator.clipboard.writeText(text);
+      return;
+    }
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand("copy");
+    ta.remove();
+  }
+
+  function enhanceCodeBlocks() {
+    const blocks = container.querySelectorAll("pre");
+    for (let i = 0; i < blocks.length; i++) {
+      const pre = blocks[i];
+      if (pre.querySelector(".prelive-copy-btn")) continue;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "prelive-copy-btn";
+      btn.textContent = "Copy";
+      btn.setAttribute("aria-label", "Copy code");
+      let resetTimer = 0;
+      btn.addEventListener("click", async () => {
+        const codeEl = pre.querySelector("code");
+        const text = codeEl ? codeEl.textContent || "" : "";
+        try {
+          await copyText(text);
+          btn.textContent = "Copied!";
+          btn.dataset.copied = "true";
+          if (resetTimer) clearTimeout(resetTimer);
+          resetTimer = setTimeout(() => {
+            btn.textContent = "Copy";
+            delete btn.dataset.copied;
+          }, 1500);
+        } catch (_err) {
+          btn.textContent = "Failed";
+          if (resetTimer) clearTimeout(resetTimer);
+          resetTimer = setTimeout(() => {
+            btn.textContent = "Copy";
+          }, 1500);
+        }
+      });
+      pre.appendChild(btn);
+    }
+  }
+
+  enhanceCodeBlocks();
+  setStatus("reconnecting", "Connecting");
+  connect();
+})();
