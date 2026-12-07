@@ -1,156 +1,304 @@
 local HTTPHeaders = require("prelive.core.http.headers")
 local log = require("prelive.core.log")
 local status = require("prelive.core.http.status")
+local util = require("prelive.util")
+
+local MAX_WRITE_QUEUE_SIZE = 64 * 1024
+local NO_BODY_STATUS = {
+  [status.NO_CONTENT] = true,
+  [status.NOT_MODIFIED] = true,
+}
 
 --- @class prelive.http.Response
 --- @field headers prelive.http.Headers
 --- @field _status integer
 --- @field _connection uv.uv_tcp_t
 --- @field _header_written boolean
+--- @field _streaming boolean
+--- @field _chunked boolean
+--- @field _stream_closed boolean
+--- @field _on_stream_close? fun()
 local HTTPResponse = {}
+HTTPResponse.__index = HTTPResponse
 
 --- Create a new HTTPResponse object.
---- @param connection uv.uv_tcp_t The connection object to write to.
---- @return prelive.http.Response object The new http.Response object.
-function HTTPResponse:new(connection)
-  self.__index = self
-
-  local obj = setmetatable({}, self)
-  obj._header_written = false
-  obj._status = -1
-  obj._connection = connection
-  obj.headers = HTTPHeaders:new({})
-
-  return obj
+--- @param connection uv.uv_tcp_t
+--- @param on_stream_close? fun()
+--- @return prelive.http.Response
+function HTTPResponse:new(connection, on_stream_close)
+  return setmetatable({
+    _header_written = false,
+    _status = -1,
+    _connection = connection,
+    _streaming = false,
+    _chunked = false,
+    _stream_closed = false,
+    _on_stream_close = on_stream_close,
+    headers = HTTPHeaders:new({}),
+  }, self)
 end
 
 --- Get status code.
---- @return integer status The status code.
+--- @return integer
 function HTTPResponse:get_status()
   return self._status
 end
 
---- @async
---- Write the response body to the connection.
---- This function will write the response header if it is not written yet.
---- @param body string The body to write.
---- @param size integer? The size of the body. If not provided, it will be calculated from the body.
---- @param status_code integer? The status code to write. If not provided, it will be 200 OK.
---- @return string|nil err_msg Error message if any.
-function HTTPResponse:write(body, size, status_code)
-  if vim.fn.has("nvim-0.11") == 1 then
-    vim.validate("body", body, "string", false)
-    vim.validate("size", size, "number", true, "integer")
-    vim.validate("status_code", status_code, "number", true, "integer")
-  else
-    vim.validate({
-      body = { body, "string" },
-      size = { size, { "number", "nil" } },
-      status_code = { status_code, { "number", "nil" } },
-    })
+--- Return true when this response switched to streaming (SSE) mode.
+--- @return boolean
+function HTTPResponse:is_streaming()
+  return self._streaming
+end
+
+--- Return underlying TCP socket.
+--- @return uv.uv_tcp_t
+function HTTPResponse:get_socket()
+  return self._connection
+end
+
+--- Serialize HTTP response header block.
+--- @param status_code integer
+--- @return string
+function HTTPResponse:_serialize_header(status_code)
+  self._header_written = true
+  self._status = status_code
+
+  if
+    not self._streaming
+    and not NO_BODY_STATUS[status_code]
+    and not self.headers:get("Content-Length")
+    and not self.headers:get("Transfer-Encoding")
+  then
+    self.headers:set("Content-Length", "0")
   end
+
+  local lines = { "HTTP/1.1 " .. self._status }
+  local n = 1
+  for key, value in self.headers:iter() do
+    n = n + 1
+    lines[n] = key .. ": " .. value
+  end
+  lines[n + 1] = "\r\n"
+  return table.concat(lines, "\r\n")
+end
+
+--- @async
+--- Write the response body (combines header + body into a single uv_write syscall when possible).
+--- @param body string
+--- @param size? integer
+--- @param status_code? integer
+--- @return string? err_msg
+function HTTPResponse:write(body, size, status_code)
+  util.validate("body", body, "string", false)
+  util.validate("size", size, "number", true, "integer")
+  util.validate("status_code", status_code, "number", true, "integer")
 
   local thread = coroutine.running()
   if not thread then
     error("write must be called within a coroutine")
   end
 
-  -- write header if not written
+  local payload
   if not self._header_written then
     self:_ensure_content_length(body, size)
-    self:write_header(status_code or status.OK)
-  elseif status_code ~= nil then -- if header is already written, check status code
-    log.warn("Status code is ignored because the header is already written")
+    local header_str = self:_serialize_header(status_code or status.OK)
+    if body ~= "" then
+      -- Use writev array for real libuv userdata sockets, concatenated string for mock tables
+      payload = type(self._connection) == "userdata" and { header_str, body } or (header_str .. body)
+    else
+      payload = header_str
+    end
+  else
+    if status_code ~= nil then
+      log.warn("Status code is ignored because the header is already written")
+    end
+    payload = body
   end
 
-  -- write body
   if self._connection:is_closing() then
     log.warn("Connection is already closing")
     return
   end
 
-  self._connection:write(body, function(err)
+  self._connection:write(payload, function(err)
     coroutine.resume(thread, err)
   end)
-  return coroutine.yield() --- @type string|nil
+  return coroutine.yield() --- @type string?
 end
 
 --- @async
---- Writes the response header to the connection explicitly.
----
---- This function is automatically called internally by `write()`, so you don't normally need to call it directly.
---- However, if you want to write only the header explicitly, you can call this function.
---- This function does nothing if the header is already written.
---- Currently, only HTTP/1.1 is supported.
---- @param status_code integer The status code to write.
---- @return string|nil err_msg Error message if any.
+--- Write response header explicitly.
+--- @param status_code integer
+--- @return string? err_msg
 function HTTPResponse:write_header(status_code)
-  if vim.fn.has("nvim-0.11") == 1 then
-    vim.validate("status_code", status_code, "number", false, "integer")
-  else
-    vim.validate({ status_code = { status_code, { "number", "nil" } } })
-  end
+  util.validate("status_code", status_code, "number", false, "integer")
 
   local thread = coroutine.running()
   if not thread then
     error("write_header must be called within a coroutine")
   end
 
-  -- if header is already written, do nothing.
   if self._header_written then
     log.info("Header is already written with %d. incoming %d is ignored.", self._status, status_code)
     return
   end
 
-  self._header_written = true
-  self._status = status_code
-
-  -- set Content-Length to 0 if not provided.
-  if not self.headers:get("Content-Length") and not self.headers:get("Transfer-Encoding") then
-    self.headers:set("Content-Length", "0")
-  end
-
-  -- serialize headers
-  local lines = { "HTTP/1.1 " .. self._status }
-  for key, value in self.headers:iter() do
-    table.insert(lines, key .. ": " .. value)
-  end
-
-  table.insert(lines, "\r\n")
+  local header_str = self:_serialize_header(status_code)
 
   if self._connection:is_closing() then
     log.info("Connection is already closing")
     return
   end
 
-  -- write headers
-  self._connection:write(table.concat(lines, "\r\n"), function(err)
+  self._connection:write(header_str, function(err)
     coroutine.resume(thread, err)
   end)
-  return coroutine.yield() --- @type string|nil
+  return coroutine.yield() --- @type string?
+end
+
+--- @async
+--- Switch response to SSE (`text/event-stream`) chunked streaming mode and send headers.
+--- @return string? err_msg
+function HTTPResponse:start_sse()
+  self._streaming = true
+  self._chunked = true
+  self.headers:set("Content-Type", "text/event-stream; charset=utf-8")
+  self.headers:set("Cache-Control", "no-cache, no-transform")
+  self.headers:set("Connection", "keep-alive")
+  self.headers:set("Transfer-Encoding", "chunked")
+  self.headers:set("X-Accel-Buffering", "no")
+  return self:write_header(status.OK)
+end
+
+--- Non-blocking write safe to call from libuv timers / event broadcasts (outside coroutines).
+--- @param data string
+--- @param on_done? fun(err?: string)
+--- @return boolean accepted
+function HTTPResponse:write_chunk_nonblocking(data, on_done)
+  if self._stream_closed or self._connection:is_closing() then
+    if on_done then
+      on_done("connection closed")
+    end
+    return false
+  end
+
+  if self._connection.is_writable and not self._connection:is_writable() then
+    if on_done then
+      on_done("connection not writable")
+    end
+    return false
+  end
+
+  if self._connection.get_write_queue_size then
+    local qsize = self._connection:get_write_queue_size()
+    if qsize and qsize > MAX_WRITE_QUEUE_SIZE then
+      if on_done then
+        on_done("write queue overflow")
+      end
+      return false
+    end
+  end
+
+  if #data == 0 then
+    if on_done then
+      on_done(nil)
+    end
+    return true
+  end
+
+  local payload = self._chunked and string.format("%x\r\n%s\r\n", #data, data) or data
+  local ok, write_err = pcall(function()
+    self._connection:write(payload, function(err)
+      if on_done then
+        on_done(err)
+      end
+    end)
+  end)
+
+  if not ok then
+    if on_done then
+      on_done(tostring(write_err))
+    end
+    return false
+  end
+  return true
+end
+
+--- Format and send an SSE frame non-blockingly.
+--- @param frame { event?: string, data?: string, id?: string|integer, retry?: integer, comment?: string }
+--- @param on_done? fun(err?: string)
+--- @return boolean accepted
+function HTTPResponse:write_sse(frame, on_done)
+  local lines = {}
+  if frame.comment then
+    lines[#lines + 1] = ": " .. frame.comment
+  end
+  if frame.retry then
+    lines[#lines + 1] = "retry: " .. tostring(frame.retry)
+  end
+  if frame.id ~= nil then
+    lines[#lines + 1] = "id: " .. tostring(frame.id)
+  end
+  if frame.event then
+    lines[#lines + 1] = "event: " .. frame.event
+  end
+  if frame.data ~= nil then
+    for line in (tostring(frame.data) .. "\n"):gmatch("([^\n]*)\n") do
+      lines[#lines + 1] = "data: " .. line
+    end
+  end
+  lines[#lines + 1] = "\n"
+
+  return self:write_chunk_nonblocking(table.concat(lines, "\n"), on_done)
+end
+
+--- Close an active stream idempotently and release socket/connection entry.
+function HTTPResponse:end_stream()
+  if self._stream_closed then
+    return
+  end
+  self._stream_closed = true
+
+  local socket = self._connection
+  local function finish()
+    if self._on_stream_close then
+      local cb = self._on_stream_close
+      self._on_stream_close = nil
+      pcall(cb)
+    end
+    if not socket:is_closing() then
+      socket:close()
+    end
+  end
+
+  if self._chunked and not socket:is_closing() and (not socket.is_writable or socket:is_writable()) then
+    local ok = pcall(function()
+      socket:write("0\r\n\r\n", function()
+        finish()
+      end)
+    end)
+    if not ok then
+      finish()
+    end
+  else
+    finish()
+  end
 end
 
 --- Check if the header is written.
---- @return boolean header_written True if the header is written.
+--- @return boolean
 function HTTPResponse:header_written()
   return self._header_written
 end
 
---- Ensure the Content-Length header is set. If not set, it will be calculated from the body.
---- @param body string The body to write.
---- @param size integer? The size of the body. If not provided, it will be calculated from the body.
+--- Ensure Content-Length header is set.
+--- @param body string
+--- @param size? integer
 function HTTPResponse:_ensure_content_length(body, size)
-  -- if Content-Length or Transfer-Encoding is provided, do nothing.
-  if self.headers:get("Content-Length") then
+  if self.headers:get("Content-Length") or self.headers:get("Transfer-Encoding") then
     return
   end
-  if self.headers:get("Transfer-Encoding") then
-    return
-  end
-
-  -- set Content-Length
-  size = size or body:len()
-  self.headers:set("Content-Length", tostring(size))
+  self.headers:set("Content-Length", tostring(size or #body))
 end
 
 return HTTPResponse

@@ -1,105 +1,158 @@
+local util = require("prelive.util")
+
+local CR = 13 -- ("\r"):byte()
+local COMPACT_THRESHOLD = 4096
+
 --- @class prelive.StreamReader
 --- @field _stream uv.uv_stream_t
 --- @field _buffer string
+--- @field _pos integer
+--- @field _chunks string[]
+--- @field _chunk_count integer
+--- @field _pending_bytes integer
 --- @field _reading boolean
 --- @field _thread thread
 --- @field on_receive fun()?
 local StreamReader = {}
+StreamReader.__index = StreamReader
 
 --- Create a new StreamReader object.
 --- @param stream uv.uv_stream_t The stream to read from.
 --- @param thread thread The coroutine to run the reader.
 --- @return prelive.StreamReader
 function StreamReader:new(stream, thread)
-  if vim.fn.has("nvim-0.11") == 1 then
-    vim.validate("stream", stream, "userdata", false, "uv.uv_stream_t")
-    vim.validate("thread", thread, "thread", false)
-  else
-    vim.validate({
-      stream = { stream, "userdata" },
-      thread = { thread, "thread" },
-    })
-  end
+  util.validate("stream", stream, "userdata", false, "uv.uv_stream_t")
+  util.validate("thread", thread, "thread", false)
 
-  self.__index = self
-  local obj = setmetatable({}, self)
-
-  obj._stream = stream
-  obj._thread = thread
-  obj._reading = false
-  obj._buffer = ""
-  obj.on_receive = nil --- @type fun()?
-  return obj
+  return setmetatable({
+    _stream = stream,
+    _thread = thread,
+    _reading = false,
+    _buffer = "",
+    _last_buffer = "",
+    _pos = 1,
+    _chunks = {},
+    _chunk_count = 0,
+    _pending_bytes = 0,
+    on_receive = nil,
+  }, self)
 end
 
-local Bytes = {
-  CR = ("\r"):byte(),
-  LF = ("\n"):byte(),
-}
+--- Flush pending chunks into `_buffer` in O(N) via `table.concat`.
+function StreamReader:_sync_external_buffer()
+  if self._buffer ~= self._last_buffer then
+    self._pos = 1
+    self._chunks = {}
+    self._chunk_count = 0
+    self._pending_bytes = 0
+    self._last_buffer = self._buffer
+  end
+end
+
+function StreamReader:_flush_chunks()
+  self:_sync_external_buffer()
+  if self._chunk_count == 0 then
+    return
+  end
+  local remaining = self._pos <= #self._buffer and self._buffer:sub(self._pos) or ""
+  if remaining ~= "" then
+    table.insert(self._chunks, 1, remaining)
+  end
+  self._buffer = table.concat(self._chunks)
+  self._last_buffer = self._buffer
+  self._pos = 1
+  self._chunks = {}
+  self._chunk_count = 0
+  self._pending_bytes = 0
+end
+
+--- Compact consumed prefix of `_buffer` lazily to avoid per-line copying.
+function StreamReader:_maybe_compact()
+  local len = #self._buffer
+  if self._pos > len then
+    self._buffer = ""
+    self._last_buffer = ""
+    self._pos = 1
+  elseif self._pos > COMPACT_THRESHOLD and self._pos * 2 > len then
+    self._buffer = self._buffer:sub(self._pos)
+    self._last_buffer = self._buffer
+    self._pos = 1
+  end
+end
+
+--- Total unread bytes across `_buffer` and pending `_chunks`.
+--- @return integer
+function StreamReader:_available_bytes()
+  self:_sync_external_buffer()
+  local rem = #self._buffer - self._pos + 1
+  if rem < 0 then
+    rem = 0
+  end
+  return rem + self._pending_bytes
+end
 
 --- @async
 --- Read a line from the stream asynchronously.
---- `max_size` is exceeded, the line is returned as is.
---- Reading is done in units of `vim.uv.recv_buffer_size()`, so note that the length of the returned string may be up to max_size + `vim.uv.recv_buffer_size()`.
---- @param max_size? integer The maximum size of the line to read.
+--- @param max_size? integer
 --- @return string? line
 --- @return string? err_msg
 function StreamReader:readline_async(max_size)
-  return self:_read_and_pop_async(function()
-    return self:_pop_line_from_buffer(max_size)
-  end)
+  return self:_read_and_pop_async(true, max_size)
 end
 
 --- @async
 --- Read data asynchronously.
---- *This function must be called within a coroutine.*
 --- @param size integer
---- @return string? line
+--- @return string? data
 --- @return string? err_msg
 function StreamReader:read_async(size)
-  return self:_read_and_pop_async(function()
-    return self:_pop_data_from_buffer(size)
-  end)
+  return self:_read_and_pop_async(false, size)
 end
 
---- Pop a line from the buffer
---- A line here refers to a string that ends with LF or CRLF.
---- A single CR is not considered the end of a line.
---- If the buffer does not contain a line, return nil.
---- @param max_size? integer The maximum size of the line to read.
+--- Pop a line ending with LF or CRLF from the buffer.
+--- @param max_size? integer
 --- @return string? line
 function StreamReader:_pop_line_from_buffer(max_size)
-  -- find LF.
-  local newline = self._buffer:find("\n")
-  if not newline then
-    -- If the buffer is larger than the maximum size, return the buffer.
-    if max_size and self._buffer:len() > max_size then
-      local data = self._buffer
-      self._buffer = ""
-      return data
-    end
-    -- If the buffer does not contain a newline, return nil.
+  self:_flush_chunks()
+  local buf = self._buffer
+  local pos = self._pos
+  local len = #buf
+  if pos > len then
     return nil
   end
 
-  -- If it is CRLF, shift the end of the line by one.
-  local line_end = newline - 1
-  if self._buffer:byte(newline - 1) == Bytes.CR then
-    line_end = newline - 2
+  local newline = buf:find("\n", pos, true)
+  if not newline then
+    if max_size and (len - pos + 1) > max_size then
+      local data = pos == 1 and buf or buf:sub(pos)
+      self._buffer = ""
+      self._last_buffer = ""
+      self._pos = 1
+      return data
+    end
+    return nil
   end
 
-  -- Get the line and remove it from the buffer.
-  local line = self._buffer:sub(1, line_end)
-  self._buffer = self._buffer:sub(newline + 1)
+  local line_end = newline - 1
+  if line_end >= pos and buf:byte(line_end) == CR then
+    line_end = line_end - 1
+  end
+
+  local line = buf:sub(pos, line_end)
+  self._pos = newline + 1
+  self:_maybe_compact()
   return line
 end
 
 --- @async
---- Read a line, but skip empty line.
---- @param max_size? integer The maximum size of the line to read.
+--- Read a line, skipping leading empty lines up to `max_empty_lines` (DoS protection).
+--- @param max_size? integer
+--- @param max_empty_lines? integer
 --- @return string? line
 --- @return string? err_msg
-function StreamReader:readline_skip_empty_async(max_size)
+function StreamReader:readline_skip_empty_async(max_size, max_empty_lines)
+  local skipped = 0
+  local limit = max_empty_lines or 8
   while true do
     local line, err_msg = self:readline_async(max_size)
     if not line then
@@ -108,72 +161,102 @@ function StreamReader:readline_skip_empty_async(max_size)
     if line ~= "" then
       return line
     end
+    skipped = skipped + 1
+    if skipped > limit then
+      return nil, "Too many leading empty lines."
+    end
   end
 end
 
---- Pop specified size from the buffer.
+--- Pop specified byte count from the buffer.
 --- @param size integer
---- @return string? line
+--- @return string? data
 function StreamReader:_pop_data_from_buffer(size)
-  if self._buffer:len() < size then
+  if size == 0 then
+    return ""
+  end
+  if self:_available_bytes() < size then
     return nil
   end
-
-  -- Get the data and remove it from the buffer.
-  local data = self._buffer:sub(1, size)
-  self._buffer = self._buffer:sub(size + 1)
+  self:_flush_chunks()
+  local pos = self._pos
+  local data = self._buffer:sub(pos, pos + size - 1)
+  self._pos = pos + size
+  self:_maybe_compact()
   return data
 end
 
 --- @async
---- Read data from the stream asynchronously.
---- @param read_fn fun():string?
---- @return string? line
+--- @param is_line boolean
+--- @param arg? integer
+--- @return string? data
 --- @return string? err_msg
-function StreamReader:_read_and_pop_async(read_fn)
-  -- if there is expected data in the buffer, return the line
-  local buffered_data = read_fn()
-  if buffered_data then
-    return buffered_data
+function StreamReader:_read_and_pop_async(is_line, arg)
+  local buffered
+  if is_line then
+    buffered = self:_pop_line_from_buffer(arg)
+  else
+    buffered = self:_pop_data_from_buffer(arg)
+  end
+  if buffered then
+    return buffered
   end
 
-  -- if the stream is already reading, return an error
   if self._reading then
     return nil, "stream is already reading."
   end
 
-  -- otherwise, read from the stream
-  local read_start_ok, read_start_err = self._stream:read_start(vim.schedule_wrap(function(err, data)
-    if err then
-      return coroutine.resume(self._thread, nil, err)
-    end
-
-    if not data then
-      return coroutine.resume(self._thread, nil, "stream closed.")
+  local read_start_ok, read_start_err = self._stream:read_start(function(err, data)
+    if err or not data then
+      local msg = err or "stream closed."
+      vim.schedule(function()
+        if self._reading and coroutine.status(self._thread) == "suspended" then
+          coroutine.resume(self._thread, nil, msg)
+        end
+      end)
+      return
     end
 
     if self.on_receive then
       self.on_receive()
     end
 
-    -- append data to buffer and
-    -- PERF: use table.concat for better performance
-    self._buffer = self._buffer .. data
-    data = read_fn()
-    if data then
-      return coroutine.resume(self._thread, data, nil)
+    self._chunk_count = self._chunk_count + 1
+    self._chunks[self._chunk_count] = data
+    self._pending_bytes = self._pending_bytes + #data
+
+    if not is_line and self:_available_bytes() < arg then
+      return
     end
-  end))
+
+    local result
+    if is_line then
+      result = self:_pop_line_from_buffer(arg)
+    else
+      result = self:_pop_data_from_buffer(arg)
+    end
+    if result then
+      if not self._stream:is_closing() then
+        self._stream:read_stop()
+      end
+      vim.schedule(function()
+        if self._reading and coroutine.status(self._thread) == "suspended" then
+          coroutine.resume(self._thread, result, nil)
+        end
+      end)
+    end
+  end)
 
   if not read_start_ok then
     return nil, read_start_err
   end
 
-  -- Wait until resume in the callback of `start_read`.
   self._reading = true
-  local data, err = coroutine.yield() --- @type string? ,string?
+  local data, err = coroutine.yield() --- @type string?, string?
   self._reading = false
-  self._stream:read_stop()
+  if not self._stream:is_closing() then
+    self._stream:read_stop()
+  end
 
   if coroutine.status(self._thread) == "dead" then
     return nil, "coroutine dead"
@@ -189,8 +272,11 @@ function StreamReader:close()
   end
 
   if self._reading then
+    local thread = self._thread
     vim.schedule(function()
-      assert(coroutine.resume(self._thread, nil, "stream closed."))
+      if self._reading and coroutine.status(thread) == "suspended" then
+        coroutine.resume(thread, nil, "stream closed.")
+      end
     end)
   end
 end
