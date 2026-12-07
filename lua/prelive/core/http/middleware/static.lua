@@ -52,7 +52,7 @@ local function render_directory(directory, path)
   return table.concat(body, "\r\n")
 end
 
---- @alias prelive.http.middleware.static_prewrite fun(res:prelive.http.Response,filename:string,body:string):string
+--- @alias prelive.http.middleware.static_prewrite fun(res:prelive.http.Response,filename:string,body:string,req?:prelive.http.Request):string
 
 local function make_etag(stat, salt)
   local sec = stat.mtime and stat.mtime.sec or 0

@@ -126,7 +126,8 @@ end
 --- Evict oldest watched entries when total or missing entry limits are exceeded.
 --- @param only_missing boolean
 --- @param limit integer
-function Watcher:_evict_excess(only_missing, limit)
+--- @param protect_file? string Optional path excluded from eviction (e.g. a file that just triggered a change).
+function Watcher:_evict_excess(only_missing, limit, protect_file)
   local count = 0
   local oldest_file, oldest_order = nil, math.huge
   local oldest_missing_file, oldest_missing_order = nil, math.huge
@@ -134,13 +135,15 @@ function Watcher:_evict_excess(only_missing, limit)
     local is_missing = entry.initialized and entry.stat == nil
     if not only_missing or is_missing then
       count = count + 1
-      if entry.order < oldest_order then
-        oldest_order = entry.order
-        oldest_file = f
-      end
-      if is_missing and entry.order < oldest_missing_order then
-        oldest_missing_order = entry.order
-        oldest_missing_file = f
+      if f ~= protect_file then
+        if entry.order < oldest_order then
+          oldest_order = entry.order
+          oldest_file = f
+        end
+        if is_missing and entry.order < oldest_missing_order then
+          oldest_missing_order = entry.order
+          oldest_missing_file = f
+        end
       end
     end
   end
@@ -360,8 +363,10 @@ function Watcher:_check_file(file, entry, _is_poll)
       entry.missing_ticks = entry.missing_ticks + 1
       if entry.stat ~= nil then
         entry.stat = nil
+        self._order_seq = self._order_seq + 1
+        entry.order = self._order_seq
+        self:_evict_excess(true, self._max_missing_files + 1, file)
         self:_enqueue_change(file)
-        self:_evict_excess(true, self._max_missing_files + 1)
       elseif entry.missing_ticks >= MAX_MISSING_TICKS then
         self:remove_watch_file(file)
         return
