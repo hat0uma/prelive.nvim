@@ -379,10 +379,14 @@ function PreLiveServer:start_serve()
 
   -- Serve bundled (or custom local) mermaid.min.js for 100% offline diagram rendering
   local mermaid_cfg = self._markdown_options.mermaid
-  if mermaid_cfg and mermaid_cfg.enabled ~= false
-    and not (type(mermaid_cfg.src) == "string" and mermaid_cfg.src:match("^https?://")) then
+  if
+    mermaid_cfg
+    and mermaid_cfg.enabled ~= false
+    and not (type(mermaid_cfg.src) == "string" and mermaid_cfg.src:match("^https?://"))
+  then
     local custom_path = (type(mermaid_cfg.src) == "string" and mermaid_cfg.src ~= "")
-      and vim.fs.normalize(mermaid_cfg.src) or nil
+        and vim.fs.normalize(mermaid_cfg.src)
+      or nil
     local cached_custom_js = nil
     local mermaid_etag = '"prelive-mermaid-11.17.2"'
     self._instance:get(md_template.MERMAID_JS_PATH, function(req, res) --- @async
@@ -494,8 +498,7 @@ function PreLiveServer:add_directory(dir, watch, dir_opts)
 
   local opts = dir_opts or {}
   local reload_mode = opts.reload_mode == "morph" and "morph" or "full"
-  local morph_selector = (type(opts.morph_selector) == "string" and opts.morph_selector ~= "")
-      and opts.morph_selector
+  local morph_selector = (type(opts.morph_selector) == "string" and opts.morph_selector ~= "") and opts.morph_selector
     or "body"
   local security = type(opts.security) == "table" and vim.deepcopy(opts.security) or {}
 
