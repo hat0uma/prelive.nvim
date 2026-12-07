@@ -21,6 +21,7 @@ local has_bit, bit = pcall(require, "bit")
 --- @field allow_data_images? boolean Allow `data:image/(png|jpeg|jpg|gif|webp|avif);base64,...` in `<img>` (default: false).
 --- @field max_nesting_depth? integer Maximum recursion depth (default: 32).
 --- @field highlight_code? fun(code: string, lang: string): string? Optional syntax highlighter returning safe HTML.
+--- @field mermaid? boolean Render ```mermaid blocks as Mermaid containers (default: true).
 
 M.DEFAULT_OPTIONS = {
   allow_html = false,
@@ -28,6 +29,7 @@ M.DEFAULT_OPTIONS = {
   heading_ids = true,
   allow_data_images = false,
   max_nesting_depth = 32,
+  mermaid = true,
 }
 
 local HTML_ESCAPE_MAP = {
@@ -108,6 +110,7 @@ local function normalize_options(opts)
     allow_data_images = opts.allow_data_images == true,
     max_nesting_depth = opts.max_nesting_depth or d.max_nesting_depth,
     highlight_code = opts.highlight_code,
+    mermaid = opts.mermaid ~= false,
   }
 end
 
@@ -1021,24 +1024,31 @@ local function parse_blocks(lines, line_offset, opts, state, depth)
         code_lines[cn] = cl
         i = i + 1
       end
-      emit("<pre" .. line_attr(src_line, opts) .. ">")
-      if lang then
-        emit('<code class="language-' .. lang .. '">')
+      if lang == "mermaid" and opts.mermaid then
+        local raw_code = cn > 0 and t_concat(code_lines, "\n") or ""
+        emit('<div class="prelive-mermaid"' .. line_attr(src_line, opts) .. '><pre class="mermaid">')
+        emit(escape_html(raw_code))
+        emit("</pre></div>\n")
       else
-        emit("<code>")
-      end
-      if cn > 0 then
-        local raw_code = t_concat(code_lines, "\n")
-        local highlighted = nil
-        if lang and opts.highlight_code then
-          local ok_hl, hl_res = pcall(opts.highlight_code, raw_code, lang)
-          if ok_hl and type(hl_res) == "string" then
-            highlighted = hl_res
-          end
+        emit("<pre" .. line_attr(src_line, opts) .. ">")
+        if lang then
+          emit('<code class="language-' .. lang .. '">')
+        else
+          emit("<code>")
         end
-        emit((highlighted or escape_html(raw_code)) .. "\n")
+        if cn > 0 then
+          local raw_code = t_concat(code_lines, "\n")
+          local highlighted = nil
+          if lang and opts.highlight_code then
+            local ok_hl, hl_res = pcall(opts.highlight_code, raw_code, lang)
+            if ok_hl and type(hl_res) == "string" then
+              highlighted = hl_res
+            end
+          end
+          emit((highlighted or escape_html(raw_code)) .. "\n")
+        end
+        emit("</code></pre>\n")
       end
-      emit("</code></pre>\n")
 
     -- 3. ATX Heading
     elseif match_heading(line) then

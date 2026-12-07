@@ -346,3 +346,33 @@ body { margin: 0; padding: 0; min-height: 100vh; }
   .prelive-controls, .prelive-copy-btn { display: none !important; }
   .markdown-body { max-width: none; padding: 0; }
 }
+
+/* Mermaid diagrams */
+.markdown-body .prelive-mermaid {
+  margin: 0 0 16px;
+}
+.markdown-body .prelive-mermaid-svg {
+  display: flex;
+  justify-content: center;
+  padding: 16px;
+  overflow-x: auto;
+  background-color: var(--bg-muted);
+  border: 1px solid var(--border-muted);
+  border-radius: 6px;
+}
+.markdown-body .prelive-mermaid-svg svg {
+  max-width: 100%;
+  height: auto;
+}
+.markdown-body .prelive-mermaid[data-mermaid-rendered="true"] > pre.mermaid {
+  display: none;
+}
+.markdown-body .prelive-mermaid-error {
+  margin-bottom: 8px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--danger-fg);
+  color: var(--danger-fg);
+  font-size: 12px;
+  font-family: var(--font-mono);
+}

@@ -46,6 +46,7 @@
       const idx = THEME_ORDER.indexOf(currentTheme);
       currentTheme = THEME_ORDER[(idx + 1) % THEME_ORDER.length];
       applyTheme(currentTheme, true);
+      renderMermaidBlocks();
     });
   }
 
@@ -53,6 +54,7 @@
     eventsUrl: root.dataset.eventsUrl || "",
     fragmentUrl: root.dataset.fragmentUrl || "",
     syncScroll: root.dataset.syncScroll !== "false",
+    mermaid: root.dataset.mermaid === "true",
   };
 
   let lastEtag = root.dataset.etag || "";
@@ -126,7 +128,7 @@
 
   function morphChildren(oldParent, newParent) {
     const oldNodes = Array.from(oldParent.childNodes).filter(
-      (n) => !(n.nodeType === Node.ELEMENT_NODE && n.classList.contains("prelive-copy-btn"))
+      (n) => !(n.nodeType === Node.ELEMENT_NODE && (n.classList.contains("prelive-copy-btn") || n.classList.contains("prelive-mermaid-svg") || n.classList.contains("prelive-mermaid-error")))
     );
     const newNodes = Array.from(newParent.childNodes);
     const maxLen = Math.max(oldNodes.length, newNodes.length);
@@ -166,7 +168,83 @@
         rafApplyId = 0;
         const anchor = captureScrollAnchor();
         morphChildren(container, nextRoot);
-        enhanceCodeBlocks();
+        const darkSchemeQuery = window.matchMedia("(prefers-color-scheme: dark)");
+  let mermaidSeq = 0;
+
+  function isDarkThemeActive() {
+    const attr = document.documentElement.dataset.theme;
+    if (attr === "dark") return true;
+    if (attr === "light") return false;
+    return darkSchemeQuery.matches;
+  }
+
+  async function renderMermaidBlocks() {
+    if (!config.mermaid || typeof window.mermaid === "undefined") return;
+    const blocks = container.querySelectorAll(".prelive-mermaid");
+    if (blocks.length === 0) return;
+
+    const themeName = isDarkThemeActive() ? "dark" : "default";
+    try {
+      window.mermaid.initialize({
+        startOnLoad: false,
+        securityLevel: "strict",
+        theme: themeName,
+      });
+    } catch (_err) {
+      return;
+    }
+
+    for (let i = 0; i < blocks.length; i++) {
+      const wrap = blocks[i];
+      const pre = wrap.querySelector("pre.mermaid");
+      if (!pre) continue;
+
+      const source = (pre.textContent || "").trim();
+      if (!source) continue;
+
+      const renderKey = `${themeName}:${source}`;
+      if (wrap.dataset.mermaidRenderedKey === renderKey && wrap.querySelector(".prelive-mermaid-svg")) {
+        continue;
+      }
+
+      const prevErr = wrap.querySelector(".prelive-mermaid-error");
+      if (prevErr) prevErr.remove();
+
+      try {
+        mermaidSeq += 1;
+        const id = `prelive-mermaid-${mermaidSeq}`;
+        const result = await window.mermaid.render(id, source);
+        let svgBox = wrap.querySelector(".prelive-mermaid-svg");
+        if (!svgBox) {
+          svgBox = document.createElement("div");
+          svgBox.className = "prelive-mermaid-svg";
+          wrap.insertBefore(svgBox, pre);
+        }
+        svgBox.innerHTML = result.svg;
+        wrap.dataset.mermaidRendered = "true";
+        wrap.dataset.mermaidRenderedKey = renderKey;
+      } catch (err) {
+        delete wrap.dataset.mermaidRendered;
+        delete wrap.dataset.mermaidRenderedKey;
+        const oldSvg = wrap.querySelector(".prelive-mermaid-svg");
+        if (oldSvg) oldSvg.remove();
+        const errBox = document.createElement("div");
+        errBox.className = "prelive-mermaid-error";
+        errBox.textContent = `Mermaid syntax error: ${err && err.message ? err.message : String(err)}`;
+        wrap.insertBefore(errBox, pre);
+      }
+    }
+  }
+
+  if (darkSchemeQuery && typeof darkSchemeQuery.addEventListener === "function") {
+    darkSchemeQuery.addEventListener("change", () => {
+      if (!document.documentElement.dataset.theme) renderMermaidBlocks();
+    });
+  }
+
+  enhanceCodeBlocks();
+  renderMermaidBlocks();
+        renderMermaidBlocks();
         restoreScrollAnchor(anchor);
       });
     } catch (_err) {
@@ -321,7 +399,7 @@
     const blocks = container.querySelectorAll("pre");
     for (let i = 0; i < blocks.length; i++) {
       const pre = blocks[i];
-      if (pre.querySelector(".prelive-copy-btn")) continue;
+      if (pre.classList.contains("mermaid") || pre.querySelector(".prelive-copy-btn")) continue;
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "prelive-copy-btn";

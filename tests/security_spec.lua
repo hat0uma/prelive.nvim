@@ -429,11 +429,18 @@ describe("security regressions", function()
       assert.is_truthy(res:find("Cross-Origin-Resource-Policy: same-origin", 1, true))
       assert.is_nil(res:find("custom-injected-token", 1, true))
 
-      local csp = md_template.build_csp_header()
-      assert.is_truthy(csp:find("script-src 'self'", 1, true))
-      assert.is_nil(csp:find("unsafe-inline", 1, true))
-      assert.is_nil(csp:find("unsafe-eval", 1, true))
-      assert.is_truthy(res:find(csp, 1, true))
+      local strict_csp = md_template.build_csp_header({ mermaid_enabled = false })
+      assert.is_truthy(strict_csp:find("script-src 'self';", 1, true))
+      assert.is_nil(strict_csp:find("unsafe-inline", 1, true))
+      assert.is_nil(strict_csp:find("unsafe-eval", 1, true))
+
+      local active_csp = md_template.build_csp_header({
+        mermaid_enabled = cfg.markdown.mermaid.enabled,
+        mermaid_src = cfg.markdown.mermaid.src,
+      })
+      assert.is_nil(active_csp:find("script-src[^;]*unsafe%-inline"))
+      assert.is_nil(active_csp:find("unsafe-eval", 1, true))
+      assert.is_truthy(res:find(active_csp, 1, true))
     end)
   end)
 end)

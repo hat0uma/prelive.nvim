@@ -111,6 +111,7 @@ function MarkdownService:new(opts)
       allow_remote_images = true,
       sync_scroll = true,
       highlight = true,
+      mermaid = { enabled = true, src = nil },
     },
     _buffers = {},
     _cache = {},
@@ -342,11 +343,13 @@ function MarkdownService:create_provider(get_generation)
     local cached = self._cache[abs_path]
     if not cached or cached.fingerprint ~= fingerprint then
       self:_evict_if_needed()
+      local mermaid_enabled = self._opts.mermaid and self._opts.mermaid.enabled ~= false
       local rendered = parser.render(raw, {
         allow_html = self._opts.allow_raw_html == true,
         source_line = true,
         heading_ids = true,
         highlight_code = self._opts.highlight ~= false and highlight.highlight_async or nil,
+        mermaid = mermaid_enabled,
       })
       rendered = rewrite_root_relative_urls(rendered, ctx.path_prefix)
       cached = {
@@ -369,6 +372,16 @@ function MarkdownService:create_provider(get_generation)
     local gen = get_generation and get_generation(ctx.directory_id) or 0
     local basename = abs_path:match("([^/\\]+)$") or "Markdown Preview"
     local req_path = ctx.request_path or ctx.path_prefix
+    local mermaid_src = nil
+    if self._opts.mermaid and self._opts.mermaid.enabled ~= false then
+      local configured = self._opts.mermaid.src
+      if type(configured) == "string" and configured:match("^https?://") then
+        mermaid_src = configured
+      else
+        mermaid_src = template.MERMAID_JS_PATH
+      end
+    end
+
     local full_html = template.render_page({
       title = basename,
       body_html = cached.fragment,
@@ -377,6 +390,7 @@ function MarkdownService:create_provider(get_generation)
       etag = frag_etag,
       theme = self._opts.theme,
       sync_scroll = self._opts.sync_scroll,
+      mermaid_src = mermaid_src,
     })
 
     return full_html, string.format('"%s:full"', cached.etag_base), nil

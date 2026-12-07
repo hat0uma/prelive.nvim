@@ -26,7 +26,7 @@ built-in Markdown preview for Neovim.
 - **Built-in offline Markdown (GFM) preview**: Pure-Lua GFM renderer with zero external dependencies (no Node.js or pandoc required), featuring:
     - Live unsaved buffer sync (`TextChanged`/`TextChangedI`) with zero-flicker DOM patching and scroll preservation.
     - Smooth cursor-line scroll sync (`CursorMoved`/`CursorMovedI` via `data-source-line`).
-    - Offline Tree-sitter syntax highlighting for fenced code blocks (automatically uses installed Neovim parsers).
+    - Offline Tree-sitter syntax highlighting for fenced code blocks (automatically uses installed Neovim parsers) and Mermaid diagram preview (`securityLevel: "strict"`, theme-synced, bundled Mermaid v11.17.2 for 100% offline rendering).
     - Browser UI theme toggle (**Auto / Light / Dark**, persisted in `localStorage`) and hover **Copy** button on code blocks.
     - Automatic `README.md` rendering when `index.html` is absent, plus `?raw=1` and `?fragment=1` endpoints.
 - **Asynchronous & non-blocking**: Implemented in Lua using `vim.uv`, keeping Neovim’s UI responsive.
@@ -162,6 +162,18 @@ The `setup` function accepts a table with the following options:
         --- Enable offline Tree-sitter syntax highlighting for fenced code blocks.
         --- @type boolean
         highlight = true,
+
+        --- Mermaid diagram preview settings for ```mermaid fenced code blocks.
+        mermaid = {
+          --- Enable Mermaid diagram rendering.
+          --- @type boolean
+          enabled = true,
+
+          --- Optional override URL or local file path to `mermaid.min.js`.
+          --- When nil (default), serves bundled offline Mermaid v11.17.2 (MIT).
+          --- @type string?
+          src = nil,
+        },
       },
 
       security = {
