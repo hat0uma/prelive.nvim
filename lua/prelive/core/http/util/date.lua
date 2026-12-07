@@ -1,3 +1,5 @@
+local util = require("prelive.util")
+
 local M = {}
 
 local timezone = {
@@ -64,14 +66,8 @@ local NUM2MON = {
 --- @param date string
 --- @return integer
 function M.from_rfc1123_GMT(date)
-  if vim.fn.has("nvim-0.11") == 1 then
-    vim.validate("date", date, "string", false)
-  else
-    vim.validate({ date = { date, "string" } })
-  end
+  util.validate("date", date, "string", false)
 
-  -- for example:
-  -- Wed, 21 Oct 2015 07:28:00 GMT
   local pattern = "%a+, (%d+) (%a+) (%d+) (%d+):(%d+):(%d+) (%a+)"
   local day, month, year, hour, min, sec, tz = string.match(date, pattern)
   assert(tz == "GMT", "Timezone must be GMT: " .. date)
@@ -80,23 +76,17 @@ function M.from_rfc1123_GMT(date)
   return os.time(dateparam) + timezone.get()
 end
 
---- Convert timestamp to RFC1123 date format(GMT)
+--- Convert timestamp to RFC1123 date format(GMT) (fast-event safe; no vim.fn calls)
 --- @param timestamp integer
 --- @return string
 function M.to_rfc1123_GMT(timestamp)
-  if vim.fn.has("nvim-0.11") == 1 then
-    vim.validate("timestamp", timestamp, "number", false, "integer")
-  else
-    vim.validate({ timestamp = { timestamp, "number" } })
-  end
+  util.validate("timestamp", timestamp, "number", false, "integer")
 
   --- @type osdate
   local osdate = os.date("!*t", timestamp)
   local weekday = NUM2WDAY[osdate.wday]
   local month = NUM2MON[osdate.month]
 
-  -- for example:
-  -- Wed, 21 Oct 2015 07:28:00 GMT
   return string.format(
     "%s, %02d %s %04d %02d:%02d:%02d GMT",
     weekday,

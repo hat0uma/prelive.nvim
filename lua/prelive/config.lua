@@ -1,6 +1,15 @@
+local util = require("prelive.util")
+
 local M = {}
 
-M.LOG_FILE_PATH = vim.fs.joinpath(vim.fn.stdpath("log"), "prelive.log")
+local ok_log_dir, log_dir = pcall(vim.fn.stdpath, "log")
+M.LOG_FILE_PATH = vim.fs.joinpath(ok_log_dir and log_dir or vim.fn.stdpath("cache"), "prelive.log")
+
+local LOOPBACK_HOSTS = {
+  ["127.0.0.1"] = true,
+  ["::1"] = true,
+  ["localhost"] = true,
+}
 
 --- @class prelive.Config
 M.defaults = {
@@ -18,46 +27,109 @@ M.defaults = {
   --- @class prelive.Config.Http
   http = {
     --- Maximum number of pending connections.
-    --- If the number of pending connections is greater than this value, the client will receive ECONNREFUSED.
     --- @type integer
-    tcp_max_backlog = 16,
+    tcp_max_backlog = 128,
 
-    --- TCP recv buffer size.
-    --- The size of the buffer used to receive data from the client.
-    --- This value is used for `vim.uv.recv_buffer_size()`.
+    --- TCP recv buffer size in bytes.
     --- @type integer
-    tcp_recv_buffer_size = 1024,
+    tcp_recv_buffer_size = 64 * 1024,
+
+    --- Maximum concurrent client connections.
+    --- @type integer
+    max_connections = 64,
 
     --- Http `keep-alive` timeout in milliseconds.
-    --- If the client does not send a new request within this time, the server will close the connection.
     --- @type integer
     keep_alive_timeout = 60 * 1000,
 
     --- Request body size limit.
-    --- If the request body size exceeds this value, the server will return 413 Payload Too Large.
     --- @type integer
     max_body_size = 1024 * 1024 * 1,
 
     --- Request line size limit.
-    --- The request line consists of the request method, request URI, and HTTP version.
-    --- If the request line size exceeds this value, the server will return 414 URI Too Long.
     --- @type integer
     max_request_line_size = 1024 * 4,
 
     --- Header field size limit (`key + value`).
-    --- If the size of a header field exceeds this value, the server will return 431 Request Header Fields Too Large.
     --- @type integer
     max_header_field_size = 1024 * 4,
 
     --- Max header count.
-    --- If the number of header fields exceeds this value, the server will return 431 Request Header Fields Too Large.
     --- @type integer
     max_header_num = 100,
 
     --- Max chunk-ext size limit for chunked body.
-    --- If the size of a chunk-ext exceeds this value, the server will return 400 Bad Request.
     --- @type integer
     max_chunk_ext_size = 1024 * 1,
+  },
+
+  --- @class prelive.Config.Markdown
+  markdown = {
+    --- Enable built-in Markdown preview rendering.
+    --- @type boolean
+    enabled = true,
+
+    --- File extensions treated as Markdown (case-insensitive).
+    --- @type string[]
+    extensions = { "md", "markdown", "mkd" },
+
+    --- Sync unsaved Neovim buffer edits to the preview in real time.
+    --- @type boolean
+    live_buffer_sync = true,
+
+    --- Debounce interval (ms) for live buffer sync updates.
+    --- @type integer
+    live_sync_debounce = 80,
+
+    --- Preview color theme: "auto" (prefers-color-scheme), "light", or "dark".
+    --- @type "auto" | "light" | "dark"
+    theme = "auto",
+
+    --- Allow raw HTML tags inside Markdown (false by default to prevent XSS).
+    --- @type boolean
+    allow_raw_html = false,
+
+    --- Allow remote https: images in Markdown preview CSP.
+    --- @type boolean
+    allow_remote_images = true,
+
+    --- Synchronize browser scroll position with Neovim cursor line.
+    --- @type boolean
+    sync_scroll = true,
+  },
+
+  --- @class prelive.Config.Security
+  security = {
+    --- Allow binding to non-loopback hosts (e.g. "0.0.0.0").
+    --- @type boolean
+    allow_remote = false,
+
+    --- Enforce Host header allowlist (DNS rebinding protection).
+    --- @type boolean
+    validate_host = true,
+
+    --- Allow serving symlinks that resolve outside the served root directory.
+    --- @type boolean
+    follow_symlinks = false,
+  },
+
+  --- @class prelive.Config.Watcher
+  watcher = {
+    --- Watch mode: "hybrid" (parent-dir fs_event + adaptive poll fallback) or "poll".
+    --- @type "hybrid" | "poll"
+    mode = "hybrid",
+
+    --- Base/minimum polling interval in milliseconds.
+    --- @type integer
+    polling_interval = 150,
+
+    --- Maximum adaptive polling interval in milliseconds.
+    --- @type integer
+    max_polling_interval = 1000,
+
+    --- Debounce window in milliseconds for coalescing file updates.
+    --- @type integer
+    debounce_ms = 50,
   },
 
   --- @class prelive.Config.Log
@@ -77,16 +149,39 @@ M.defaults = {
   },
 }
 
---- @type prelive.Config
+--- @type prelive.Config?
 local options
+
+--- Validate merged configuration values.
+--- @param cfg prelive.Config
+local function validate_config(cfg)
+  util.validate("server.host", cfg.server.host, "string", false)
+  util.validate("server.port", cfg.server.port, function(v)
+    return type(v) == "number" and v >= 0 and v <= 65535 and math.floor(v) == v
+  end, false, "integer between 0 and 65535")
+
+  util.validate("markdown.theme", cfg.markdown.theme, function(v)
+    return v == "auto" or v == "light" or v == "dark"
+  end, false, '"auto" | "light" | "dark"')
+  util.validate("markdown.extensions", cfg.markdown.extensions, "table", false)
+
+  if not cfg.security.allow_remote and not LOOPBACK_HOSTS[cfg.server.host:lower()] then
+    error(
+      string.format(
+        "prelive: refusing to bind to non-loopback host '%s' (set security.allow_remote = true to override)",
+        cfg.server.host
+      )
+    )
+  end
+end
 
 --- Setup config.
 --- @param opts? prelive.Config
 function M.setup(opts)
-  --- @type prelive.Config
-  options = vim.tbl_deep_extend("force", {}, M.defaults, opts or {})
+  local merged = vim.tbl_deep_extend("force", {}, M.defaults, opts or {})
+  validate_config(merged)
+  options = merged
 
-  -- create a logger and set it as the default logger.
   local log = require("prelive.core.log")
   local logger = log.new_logger()
   logger.add_notify_handler(options.log.print_level, { title = "prelive" })
@@ -98,14 +193,17 @@ function M.setup(opts)
   log.set_default(logger)
 end
 
---- Get config
+--- Get config (non-mutating).
 --- @param opts? prelive.Config
 --- @return prelive.Config
 function M.get(opts)
   if not options then
     M.setup()
   end
-  return vim.tbl_deep_extend("force", options, opts or {})
+  if not opts then
+    return options --[[@as prelive.Config]]
+  end
+  return vim.tbl_deep_extend("force", {}, options, opts)
 end
 
 return M
