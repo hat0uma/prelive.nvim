@@ -433,7 +433,7 @@ describe("PreLive generic primitive extensions (morph, broadcast, set_root, dir 
       vim.fs.joinpath(tmp, "index.html")
     )
     vim.fn.writefile(
-      { "# Doc", "", "[Docs](/docs/a.md)", "", "![Img](/assets/a.png)" },
+      { "# Doc", "", "[Home](/) [Docs](/docs/a.md)", "", "![Img](/assets/a.png)" },
       vim.fs.joinpath(tmp, "c++#notes.md")
     )
 
@@ -472,6 +472,7 @@ describe("PreLive generic primitive extensions (morph, broadcast, set_root, dir 
       ("GET /static/%s/c++%%23notes.md HTTP/1.1\r\nHost: localhost:%d\r\nConnection: close\r\n\r\n"):format(id, p)
     )
     assert.is_truthy(md_page:find("HTTP/1.1 200", 1, true))
+    assert.is_truthy(md_page:find(('href="/static/%s/"'):format(id), 1, true))
     assert.is_truthy(md_page:find(('href="/static/%s/docs/a.md"'):format(id), 1, true))
     assert.is_truthy(md_page:find(('src="/static/%s/assets/a.png"'):format(id), 1, true))
     assert.is_truthy(

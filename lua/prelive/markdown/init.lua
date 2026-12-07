@@ -10,8 +10,8 @@ local MAX_CACHE_ENTRIES = 64
 local DEFAULT_DEBOUNCE_MS = 80
 local DEFAULT_CURSOR_DEBOUNCE_MS = 50
 
---- Rewrite root-relative href/src (`/assets/...`) to include `path_prefix` (`/static/<id>/...`).
---- Uses separate `href` and `src` patterns because Lua patterns do not support `|` alternation.
+--- Rewrite root-relative href/src (`/assets/...` or `/`) to include `path_prefix` (`/static/<id>/...`).
+--- Uses `"/([^"]*)"` and skips protocol-relative `//` in the callback so bare `"/"` never consumes past its quote.
 --- @param html string
 --- @param path_prefix string
 --- @return string
@@ -19,14 +19,20 @@ local function rewrite_root_relative_urls(html, path_prefix)
   local prefix = path_prefix:gsub("/$", "")
   local function rewrite_attr(attr)
     return function(sp, rel)
+      if vim.startswith(rel, "/") then
+        return string.format('%s%s="/%s"', sp, attr, rel)
+      end
+      if rel == "" then
+        return string.format('%s%s="%s/"', sp, attr, prefix)
+      end
       if vim.startswith("/" .. rel, path_prefix) or vim.startswith("/" .. rel, "/__prelive/") then
         return string.format('%s%s="/%s"', sp, attr, rel)
       end
       return string.format('%s%s="%s/%s"', sp, attr, prefix, rel)
     end
   end
-  html = (html:gsub('([%s])href="/([^/][^"]*)"', rewrite_attr("href")))
-  html = (html:gsub('([%s])src="/([^/][^"]*)"', rewrite_attr("src")))
+  html = (html:gsub('([%s])href="/([^"]*)"', rewrite_attr("href")))
+  html = (html:gsub('([%s])src="/([^"]*)"', rewrite_attr("src")))
   return html
 end
 
@@ -212,7 +218,7 @@ function MarkdownService:attach_autocmds()
     end,
   })
 
-  vim.api.nvim_create_autocmd({ "BufEnter", "BufWritePost", "BufFilePost" }, {
+  vim.api.nvim_create_autocmd({ "BufEnter", "BufWritePost" }, {
     group = self._augroup,
     pattern = patterns,
     callback = function(ev)
@@ -224,6 +230,21 @@ function MarkdownService:attach_autocmds()
         end
       end
       self:sync_buffer(ev.buf, is_saved, is_saved)
+    end,
+  })
+
+  -- Unfiltered BufFilePost so renaming a modified .md buffer to a non-Markdown extension clears its old snapshot
+  vim.api.nvim_create_autocmd("BufFilePost", {
+    group = self._augroup,
+    callback = function(ev)
+      if self._buf_paths[ev.buf] then
+        self:sync_buffer(ev.buf, false, false)
+      else
+        local name = vim.api.nvim_buf_is_valid(ev.buf) and vim.api.nvim_buf_get_name(ev.buf) or ""
+        if name ~= "" and util.is_markdown_file(name, self._opts.extensions) then
+          self:sync_buffer(ev.buf, false, false)
+        end
+      end
     end,
   })
 
@@ -365,7 +386,7 @@ function MarkdownService:create_provider(get_generation)
       return cached.fragment, frag_etag, nil
     end
 
-    local gen = get_generation and get_generation(ctx.directory_id) or 0
+    local gen = ctx.generation or (get_generation and get_generation(ctx.directory_id)) or 0
     local basename = abs_path:match("([^/\\]+)$") or "Markdown Preview"
     local req_path = ctx.request_path or ctx.path_prefix
     if self._mermaid_source.invalid_url and not self._warned_insecure_mermaid then

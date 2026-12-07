@@ -376,7 +376,7 @@ function PreLiveServer:add_directory(dir, watch, dir_opts)
       local entry = self._dirs[directory_id]
       local rev = req._root_rev or (entry and entry.root_rev or 0)
       if vim.startswith(mime_type, "text/html") then
-        local gen = entry and entry.generation or 0
+        local gen = req._generation or (entry and entry.generation or 0)
         local mode = entry and entry.reload_mode or "full"
         local sel = entry and entry.morph_selector or "body"
         return string.format("r%d-g%d-%s-%s", rev, gen, mode, md_parser.hash(sel))
@@ -768,14 +768,14 @@ end
 --- @param id integer
 --- @return prelive.http.middleware.static_prewrite
 function PreLiveServer:_create_prewrite_static(id)
-  return function(res, _, body)
+  return function(res, _, body, req)
     local ct = res.headers:get("Content-Type") or ""
     if not vim.startswith(ct, "text/html") then
       return body
     end
 
     local entry = self._dirs[id]
-    local gen = entry and entry.generation or 0
+    local gen = (req and req._generation) or (entry and entry.generation) or 0
     local reload_mode = entry and entry.reload_mode or "full"
     local morph_selector = entry and entry.morph_selector or "body"
     local inject_tag = string.format(
@@ -816,6 +816,7 @@ function PreLiveServer:_track_changes(dir, path, directory_id)
     if pre_entry then
       req._root_snapshot = pre_entry.serve_dir or dir
       req._root_rev = pre_entry.root_rev or 0
+      req._generation = pre_entry.generation or 0
     end
 
     donext(req, res)
