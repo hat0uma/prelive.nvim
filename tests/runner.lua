@@ -225,10 +225,10 @@ _G.describe = function(name, fn)
     end, debug.traceback)
     if ok then
       passed = passed + 1
-      io.stdout:write(("PASS: %s > %s\n"):format(suite.name, t.name))
+      io.write(("PASS: %s > %s\n"):format(suite.name, t.name))
     else
       failed = failed + 1
-      io.stdout:write(("FAIL: %s > %s\n%s\n"):format(suite.name, t.name, tostring(err)))
+      io.write(("FAIL: %s > %s\n%s\n"):format(suite.name, t.name, tostring(err)))
     end
   end
 end
@@ -258,9 +258,9 @@ for _, file in ipairs(files) do
   end, 30000)
   if not ok then
     failed = failed + 1
-    io.stdout:write(("ERROR loading %s:\n%s\n"):format(file, tostring(err)))
+    io.write(("ERROR loading %s:\n%s\n"):format(file, tostring(err)))
   end
 end
 
-io.stdout:write(("\nTotal: %d passed, %d failed\n"):format(passed, failed))
+io.write(("\nTotal: %d passed, %d failed\n"):format(passed, failed))
 os.exit(failed == 0 and 0 or 1)

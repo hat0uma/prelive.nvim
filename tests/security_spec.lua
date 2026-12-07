@@ -270,9 +270,9 @@ describe("security regressions", function()
     end)
 
     it("should block binding to non-loopback host unless security.allow_remote = true", function()
-      assert.has_error(function()
-        config.setup({ server = { host = "0.0.0.0" } })
-      end, "non%-loopback")
+      local ok, err = pcall(config.setup, { server = { host = "0.0.0.0" } })
+      assert.is_false(ok)
+      assert.is_truthy(tostring(err):find("non%-loopback"))
 
       config.setup({ server = { host = "0.0.0.0" }, security = { allow_remote = true } })
       assert.are_equal("0.0.0.0", config.get().server.host)
