@@ -6,17 +6,23 @@ local M = {}
 
 M.CSS_PATH = "/__prelive/md.css"
 M.JS_PATH = "/__prelive/md.js"
+M.MERMAID_JS_PATH = "/__prelive/mermaid.min.js"
 
 --- Resolve plugin root directory from this module's path and read an asset once at load time.
 --- Eager loading keeps `get_css()` / `get_js()` O(1) and fast-event-loop safe.
 --- @param rel_path string
 --- @return string
-local function load_asset(rel_path)
+local function get_plugin_root()
   local source = debug.getinfo(1, "S").source
   local this_file = source:sub(1, 1) == "@" and source:sub(2) or source
   local norm = this_file:gsub("\\", "/")
-  local root = norm:match("^(.*)/lua/prelive/markdown/template%.lua$") or "."
-  local full_path = root .. "/" .. rel_path
+  return norm:match("^(.*)/lua/prelive/markdown/template%.lua$") or "."
+end
+
+local PLUGIN_ROOT = get_plugin_root()
+
+local function load_asset(rel_path)
+  local full_path = PLUGIN_ROOT .. "/" .. rel_path
   local f, err = io.open(full_path, "rb")
   if not f then
     error(string.format("prelive: failed to load asset '%s': %s", full_path, tostring(err)))
@@ -28,18 +34,61 @@ end
 
 local CSS = load_asset("assets/markdown/style.css")
 local JS = load_asset("assets/markdown/client.js")
+local MERMAID_JS = nil
+
+--- Return filesystem path to the bundled offline Mermaid library.
+--- @return string
+function M.get_bundled_mermaid_path()
+  return PLUGIN_ROOT .. "/assets/markdown/vendor/mermaid.min.js"
+end
+
+--- Lazily load and cache bundled Mermaid JS (avoids startup memory cost until requested).
+--- @return string?
+function M.get_mermaid_js()
+  if MERMAID_JS ~= nil then
+    return MERMAID_JS ~= false and MERMAID_JS or nil
+  end
+  local f = io.open(M.get_bundled_mermaid_path(), "rb")
+  if not f then
+    MERMAID_JS = false
+    return nil
+  end
+  MERMAID_JS = f:read("*a") or false
+  f:close()
+  return MERMAID_JS ~= false and MERMAID_JS or nil
+end
+
+--- Extract `scheme://host[:port]` origin from an https:// URL for CSP allowlisting.
+--- @param url? string
+--- @return string?
+local function extract_https_origin(url)
+  if type(url) ~= "string" then
+    return nil
+  end
+  return url:match("^(https://[^/%?#]+)")
+end
 
 --- Build a strict Content-Security-Policy header for Markdown preview pages.
---- External CSS/JS assets allow `script-src 'self'; style-src 'self'` without `unsafe-inline` or `unsafe-eval`.
---- @param opts? { allow_remote_images?: boolean }
+--- Keeps `script-src` free of `'unsafe-inline'` and `'unsafe-eval'`.
+--- @param opts? { allow_remote_images?: boolean, mermaid_enabled?: boolean, mermaid_src?: string }
 --- @return string
 function M.build_csp_header(opts)
   opts = opts or {}
   local img_src = opts.allow_remote_images == false and "'self' data:" or "'self' data: https:"
+  local script_src = "'self'"
+  local style_src = "'self'"
+  if opts.mermaid_enabled then
+    local origin = extract_https_origin(opts.mermaid_src)
+    if origin then
+      script_src = script_src .. " " .. origin
+    end
+    -- Mermaid embeds <style> inside rendered SVGs
+    style_src = "'self' 'unsafe-inline'"
+  end
   return table.concat({
     "default-src 'none'",
-    "script-src 'self'",
-    "style-src 'self'",
+    "script-src " .. script_src,
+    "style-src " .. style_src,
     "img-src " .. img_src,
     "font-src 'self' data:",
     "connect-src 'self'",
@@ -72,6 +121,12 @@ function M.render_page(opts)
   local fragment_url = util.escape_html(opts.fragment_url or "")
   local etag = util.escape_html(opts.etag or "")
   local sync_scroll = opts.sync_scroll == false and "false" or "true"
+  local mermaid_tag = ""
+  local mermaid_attr = "false"
+  if opts.mermaid_src and opts.mermaid_src ~= "" then
+    mermaid_tag = '  <script src="' .. util.escape_html(opts.mermaid_src) .. '" defer></script>\n'
+    mermaid_attr = "true"
+  end
 
   return table.concat({
     "<!DOCTYPE html>\n",
@@ -87,6 +142,7 @@ function M.render_page(opts)
     '  <link rel="stylesheet" href="',
     M.CSS_PATH,
     '">\n',
+    mermaid_tag,
     '  <script src="',
     M.JS_PATH,
     '" defer></script>\n',
@@ -99,6 +155,8 @@ function M.render_page(opts)
     etag,
     '" data-sync-scroll="',
     sync_scroll,
+    '" data-mermaid="',
+    mermaid_attr,
     '">\n',
     '  <article id="markdown-body" class="markdown-body">\n',
     opts.body_html or "",

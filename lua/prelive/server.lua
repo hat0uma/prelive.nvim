@@ -115,6 +115,7 @@ function PreLiveServer:new(host, port, opts)
       allow_remote_images = true,
       sync_scroll = true,
       highlight = true,
+      mermaid = { enabled = true, src = nil },
     }
   local sec_opts = (is_full_config and opts.security)
     or {
@@ -195,6 +196,47 @@ function PreLiveServer:start_serve()
     res.headers:set("Cache-Control", "no-cache")
     res:write(md_template.get_js())
   end)
+
+  -- Serve bundled (or custom local) mermaid.min.js for 100% offline diagram rendering
+  local mermaid_cfg = self._markdown_options.mermaid
+  if mermaid_cfg and mermaid_cfg.enabled ~= false
+    and not (type(mermaid_cfg.src) == "string" and mermaid_cfg.src:match("^https?://")) then
+    local custom_path = (type(mermaid_cfg.src) == "string" and mermaid_cfg.src ~= "")
+      and vim.fs.normalize(mermaid_cfg.src) or nil
+    local cached_custom_js = nil
+    local mermaid_etag = '"prelive-mermaid-11.17.2"'
+    self._instance:get(md_template.MERMAID_JS_PATH, function(req, res) --- @async
+      res.headers:set("ETag", mermaid_etag)
+      res.headers:set("Cache-Control", "public, max-age=86400")
+      if req.headers:get("If-None-Match") == mermaid_etag then
+        res:write_header(http.status.NOT_MODIFIED)
+        return
+      end
+
+      local js_body
+      if custom_path then
+        if cached_custom_js == nil then
+          local f = io.open(custom_path, "rb")
+          if f then
+            cached_custom_js = f:read("*a") or false
+            f:close()
+          else
+            cached_custom_js = false
+          end
+        end
+        js_body = cached_custom_js ~= false and cached_custom_js or nil
+      else
+        js_body = md_template.get_mermaid_js()
+      end
+
+      if not js_body then
+        res:write_header(http.status.NOT_FOUND)
+        return
+      end
+      res.headers:set("Content-Type", "application/javascript; charset=utf-8")
+      res:write(js_body)
+    end)
+  end
 
   -- Initialize MarkdownService for live buffer sync & cached rendering
   if self._markdown_options.enabled then
@@ -296,6 +338,8 @@ function PreLiveServer:add_directory(dir, watch)
       follow_symlinks = self._security_options.follow_symlinks,
       csp = md_template.build_csp_header({
         allow_remote_images = self._markdown_options.allow_remote_images,
+        mermaid_enabled = self._markdown_options.mermaid and self._markdown_options.mermaid.enabled ~= false,
+        mermaid_src = self._markdown_options.mermaid and self._markdown_options.mermaid.src or nil,
       }),
     }, path)
   end
