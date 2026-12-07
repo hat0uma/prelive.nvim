@@ -1,71 +1,148 @@
+local MarkdownService = require("prelive.markdown")
 local Watcher = require("prelive.watcher")
 local http = require("prelive.core.http")
 local log = require("prelive.core.log")
+local md_template = require("prelive.markdown.template")
+local url_util = require("prelive.core.http.util.url")
+local util = require("prelive.util")
 
-local CHECK_INTERVAL = 500
-local TIMEOUT = 30000
+local KEEPALIVE_INTERVAL_MS = 15000
+local RETRY_INTERVAL_MS = 1000
+local DEBOUNCE_MS = 30
+local RELOAD_JS_PATH = "/__prelive/reload.js"
 
--- inject javascript to auto-reload
--- /update is long-polling endpoint.
--- when update is detected, it returns 200. if timeout, it returns 304.
 local INJECT_POS_CANDIDATES = { "</head>", "</body>" }
-local INJECT_JS_TEMPLATE = [[
-<script>
-  function update() {
-    console.log("update start");
-    fetch("/update/{directory_id}").then(res => {
-      if (res.status === 200) {
-        console.log("update received");
-        location.reload();
-      } else if (res.status === 304) {
-        console.log("update not received. retrying...");
-        update()
-      } else {
-        console.error("update failed: " + res.status);
-        setTimeout(update, 1000);
+
+-- External CSP-safe live-reload script for static HTML pages (uses EventSource SSE)
+local RELOAD_JS_BODY = [==[
+(() => {
+  "use strict";
+  const script = document.currentScript;
+  const dirId = script && script.dataset ? script.dataset.dirId : "";
+  const initGen = script && script.dataset ? script.dataset.gen || "0" : "0";
+  if (!dirId) return;
+
+  let es = null;
+  let retryDelay = 500;
+  let stopped = false;
+
+  function closeES() {
+    if (es) { es.close(); es = null; }
+  }
+
+  function connect() {
+    if (stopped) return;
+    closeES();
+    es = new EventSource(`/events/${encodeURIComponent(dirId)}?gen=${encodeURIComponent(initGen)}`);
+    es.addEventListener("open", () => { retryDelay = 500; });
+    es.addEventListener("reload", () => {
+      closeES();
+      location.reload();
+    });
+    es.addEventListener("shutdown", () => {
+      stopped = true;
+      closeES();
+    });
+    es.addEventListener("error", () => {
+      closeES();
+      if (!stopped) {
+        const d = retryDelay;
+        retryDelay = Math.min(15000, retryDelay * 2);
+        setTimeout(connect, d);
       }
     });
   }
-  update();
-</script>
-]]
 
---- This class provides file-serving functionality with auto-reloading capabilities.
---- It embeds JavaScript for auto-reloading in the HTML files served.
---- Any file that has been accessed even once becomes a monitored target. When a monitored file is updated, the browser will prompt a reload.
---- To manually notify the server of updates, use the `notify_update` method.
+  window.addEventListener("pagehide", closeES);
+  connect();
+})();
+]==]
+
+local function safe_close_timer(timer)
+  if timer and not timer:is_closing() then
+    pcall(function()
+      timer:stop()
+    end)
+    timer:close()
+  end
+end
+
+--- @class prelive.SseSubscriber
+--- @field res prelive.http.Response
+--- @field close fun()
+
+--- @class prelive.DirEntry
+--- @field dir string
+--- @field generation integer
+--- @field subscribers table<prelive.SseSubscriber, true>
+--- @field debounce_timer? uv.uv_timer_t
+--- @field watcher? prelive.Watcher
+
 --- @class prelive.PreLiveServer
 --- @field _instance prelive.http.Server | nil
---- @field _dirs { dir: string, update_detected: boolean, watcher?: prelive.Watcher }[]
+--- @field _dirs table<integer, prelive.DirEntry>
 --- @field _next_id integer
 --- @field _host string
 --- @field _port integer
 --- @field _cleanup_autocmd integer | nil
---- @field _options prelive.Config.Http
+--- @field _keepalive_timer uv.uv_timer_t | nil
+--- @field _http_options prelive.Config.Http
+--- @field _markdown_options prelive.Config.Markdown
+--- @field _security_options prelive.Config.Security
+--- @field _watcher_options prelive.Config.Watcher
+--- @field _markdown_service prelive.MarkdownService | nil
 local PreLiveServer = {}
+PreLiveServer.__index = PreLiveServer
 
 --- Create a new prelive.PreLiveServer.
---- @param host string The address to bind.
---- @param port integer The port to serve.
---- @param opts prelive.Config.Http
---- @return prelive.PreLiveServer obj
+--- Accepts either full `prelive.Config` or legacy `prelive.Config.Http` as `opts`.
+--- @param host string
+--- @param port integer
+--- @param opts table
+--- @return prelive.PreLiveServer
 function PreLiveServer:new(host, port, opts)
-  self.__index = self
+  opts = opts or {}
+  local is_full_config = opts.http ~= nil
+  local http_opts = is_full_config and opts.http or opts
+  local md_opts = (is_full_config and opts.markdown) or {
+    enabled = true,
+    extensions = { "md", "markdown", "mkd" },
+    live_buffer_sync = true,
+    live_sync_debounce = 80,
+    theme = "auto",
+    allow_raw_html = false,
+    allow_remote_images = true,
+    sync_scroll = true,
+  }
+  local sec_opts = (is_full_config and opts.security) or {
+    allow_remote = false,
+    validate_host = true,
+    follow_symlinks = false,
+  }
+  local watch_opts = (is_full_config and opts.watcher) or {
+    mode = "hybrid",
+    polling_interval = 150,
+    max_polling_interval = 1000,
+    debounce_ms = 50,
+  }
 
-  --- @type prelive.PreLiveServer
-  local obj = setmetatable({}, self)
-  obj._dirs = {}
-  obj._next_id = 1
-  obj._instance = nil
-  obj._host = host
-  obj._port = port
-  obj._cleanup_autocmd = nil
-  obj._options = opts
-
-  return obj
+  return setmetatable({
+    _dirs = {},
+    _next_id = 1,
+    _instance = nil,
+    _host = host,
+    _port = port,
+    _cleanup_autocmd = nil,
+    _keepalive_timer = nil,
+    _http_options = http_opts,
+    _markdown_options = md_opts,
+    _security_options = sec_opts,
+    _watcher_options = watch_opts,
+    _markdown_service = nil,
+  }, self)
 end
 
---- Serve the server.
+--- Start the HTTP server, security layer, SSE events endpoint, and Markdown assets.
 --- @return boolean success
 function PreLiveServer:start_serve()
   if self._instance then
@@ -73,7 +150,6 @@ function PreLiveServer:start_serve()
     return false
   end
 
-  --- Register an autocmd to close the server on `VimLeavePre`.
   self._cleanup_autocmd = vim.api.nvim_create_autocmd("VimLeavePre", {
     desc = "Close the prelive server on VimLeavePre.",
     callback = function()
@@ -81,90 +157,298 @@ function PreLiveServer:start_serve()
     end,
   })
 
-  --- Create a new server instance. and serve the update endpoint.
-  self._instance = http.Server:new(self._host, self._port, self._options)
+  self._instance = http.Server:new(self._host, self._port, self._http_options)
   self._instance:use_logger()
-  self._instance:get("/update/", function(req, res) --- @async
-    self:_handle_update(req, res)
+  self._instance:use_security({
+    bind_host = self._host,
+    validate_host = self._security_options.validate_host,
+    get_port = function()
+      return self._instance and self._instance:get_bound_port() or nil
+    end,
+    default_csp = "frame-ancestors 'none'; object-src 'none'",
+  })
+
+  -- Event-driven SSE endpoint (replaces 500ms polling)
+  self._instance:get("/events/", function(req, res) --- @async
+    self:_handle_events(req, res)
   end)
 
-  --- Serve the directory.
+  -- Built-in CSP-safe static assets for live-reload and Markdown preview
+  self._instance:get(RELOAD_JS_PATH, function(_, res) --- @async
+    res.headers:set("Content-Type", "application/javascript; charset=utf-8")
+    res.headers:set("Cache-Control", "no-cache")
+    res:write(RELOAD_JS_BODY)
+  end)
+
+  self._instance:get(md_template.CSS_PATH, function(_, res) --- @async
+    res.headers:set("Content-Type", "text/css; charset=utf-8")
+    res.headers:set("Cache-Control", "public, max-age=3600")
+    res:write(md_template.get_css())
+  end)
+
+  self._instance:get(md_template.JS_PATH, function(_, res) --- @async
+    res.headers:set("Content-Type", "application/javascript; charset=utf-8")
+    res.headers:set("Cache-Control", "no-cache")
+    res:write(md_template.get_js())
+  end)
+
+  -- Initialize MarkdownService for live buffer sync & cached rendering
+  if self._markdown_options.enabled then
+    self._markdown_service = MarkdownService:new({
+      markdown = self._markdown_options,
+      on_buffer_change = function(abs_path, is_saved)
+        for _, entry in pairs(self._dirs) do
+          if util.relative_path(abs_path, entry.dir, false) then
+            if is_saved and entry.watcher then
+              entry.watcher:suppress(abs_path, 300)
+            end
+            self:notify_update(entry.dir)
+          end
+        end
+      end,
+      on_cursor_move = function(abs_path, line)
+        for id, entry in pairs(self._dirs) do
+          if util.relative_path(abs_path, entry.dir, false) then
+            self:_broadcast_cursor(id, line)
+          end
+        end
+      end,
+    })
+    self._markdown_service:attach_autocmds()
+  end
+
   local success, err = self._instance:start_serve()
   if not success then
     log.error("Failed to start the server: %s", err)
+    return false
   end
-  return success
+
+  -- Single shared keep-alive timer for all SSE subscribers
+  self._keepalive_timer = vim.uv.new_timer()
+  if self._keepalive_timer then
+    self._keepalive_timer:start(KEEPALIVE_INTERVAL_MS, KEEPALIVE_INTERVAL_MS, function()
+      self:_send_keepalive()
+    end)
+  end
+
+  return true
 end
 
 --- Add a directory to serve.
---- This function can be called after `start_serve`.
---- @param dir string The directory to serve.
---- @param watch boolean Whether to watch changes in the directory. if false, you need to call `notify_update` manually.
---- @return string? url The URL of the preview file or directory.
+--- @param dir string
+--- @param watch boolean
+--- @return string? url
 function PreLiveServer:add_directory(dir, watch)
   if not self._instance then
     log.error("Server is not started.")
     return nil
   end
 
-  --- Check if the directory is already being served.
+  dir = util.normalize_dir(dir)
   local directory_id = self:_get_directory_id(dir)
   if directory_id then
     log.info("Already serving %s", dir)
     return self:_get_url(directory_id)
   end
 
-  --- Assign an id to the directory.
   directory_id = self._next_id
   self._next_id = self._next_id + 1
-  self._dirs[directory_id] = { dir = dir, update_detected = false }
+  self._dirs[directory_id] = {
+    dir = dir,
+    generation = 0,
+    subscribers = {},
+    debounce_timer = nil,
+    watcher = nil,
+  }
   local path = self:_get_serve_path(directory_id)
 
-  --- Watch changes in the directory.
+  -- 1. Watch file changes (register with `path` name so remove_middleware cleans it up!)
   if watch then
-    self._instance:use(path, self:_track_changes(dir, path, directory_id))
-    self._dirs[directory_id].watcher = Watcher:new()
-    self._dirs[directory_id].watcher:watch(function()
+    self._instance:use(path, self:_track_changes(dir, path, directory_id), path)
+    local watcher = Watcher:new({
+      mode = self._watcher_options.mode,
+      interval = self._watcher_options.polling_interval,
+      max_interval = self._watcher_options.max_polling_interval,
+      debounce_ms = self._watcher_options.debounce_ms,
+    })
+    self._dirs[directory_id].watcher = watcher
+    watcher:watch(function(changed_file)
+      if self._markdown_service and changed_file then
+        self._markdown_service:invalidate(changed_file)
+      end
       self:notify_update(dir)
     end)
   end
 
-  --- Serve the directory.
-  self._instance:use_static(path, dir, self:_create_prewrite_static(directory_id), path)
+  -- 2. Markdown preview middleware (upstream of static)
+  if self._markdown_options.enabled and self._markdown_service then
+    local provider = self._markdown_service:create_provider(function(id)
+      return self._dirs[id] and self._dirs[id].generation or 0
+    end)
+    self._instance:use_markdown(path, dir, {
+      provider = provider,
+      directory_id = directory_id,
+      extensions = self._markdown_options.extensions,
+      follow_symlinks = self._security_options.follow_symlinks,
+      csp = md_template.build_csp_header({
+        allow_remote_images = self._markdown_options.allow_remote_images,
+      }),
+    }, path)
+  end
+
+  -- 3. Static file middleware
+  self._instance:use_static(path, dir, self:_create_prewrite_static(directory_id), path, {
+    follow_symlinks = self._security_options.follow_symlinks,
+  })
+
   return self:_get_url(directory_id)
 end
 
---- Remove the directory from serving.
---- @param dir string The directory to remove.
+--- Explicitly sync an open Neovim buffer into the Markdown service.
+--- @param _dir string
+--- @param bufnr integer
+function PreLiveServer:attach_buffer(_dir, bufnr)
+  if self._markdown_service then
+    self._markdown_service:sync_buffer(bufnr, false, false)
+  end
+end
+
+--- Remove a served directory and gracefully disconnect its SSE subscribers.
+--- @param dir string
 function PreLiveServer:remove_directory(dir)
+  dir = util.normalize_dir(dir)
   local directory_id = self:_get_directory_id(dir)
   if not directory_id then
     log.warn("Not serving %s", dir)
     return
   end
 
-  -- Close the watch handle.
   local entry = self._dirs[directory_id]
+  self._dirs[directory_id] = nil
+
+  safe_close_timer(entry.debounce_timer)
   if entry.watcher then
     entry.watcher:close()
   end
 
-  -- Remove the middleware.
+  -- Notify and close all SSE subscribers for this directory
+  local subs = {}
+  for sub in pairs(entry.subscribers) do
+    subs[#subs + 1] = sub
+  end
+  for i = 1, #subs do
+    subs[i].res:write_sse({ event = "shutdown", data = "closed" })
+    subs[i].close()
+  end
+
   local middleware_name = self:_get_serve_path(directory_id)
-  self._instance:remove_middleware(middleware_name)
-  self._dirs[directory_id] = nil
+  if self._instance then
+    self._instance:remove_middleware(middleware_name)
+  end
 end
 
---- Mark the directory as updated.
---- This will trigger the auto-reload.
+--- Trigger a debounced event-driven update broadcast to all connected tabs.
 --- @param dir string
 function PreLiveServer:notify_update(dir)
+  dir = util.normalize_dir(dir)
   local directory_id = self:_get_directory_id(dir)
   if not directory_id then
-    log.warn("Not serving %s", dir)
+    vim.schedule(function()
+      log.warn("Not serving %s", dir)
+    end)
     return
   end
-  self._dirs[directory_id].update_detected = true
+
+  local entry = self._dirs[directory_id]
+  if not entry then
+    return
+  end
+
+  if not entry.debounce_timer or entry.debounce_timer:is_closing() then
+    entry.debounce_timer = vim.uv.new_timer()
+  end
+  if not entry.debounce_timer then
+    self:_broadcast_reload(directory_id)
+    return
+  end
+
+  entry.debounce_timer:stop()
+  entry.debounce_timer:start(DEBOUNCE_MS, 0, function()
+    self:_broadcast_reload(directory_id)
+  end)
+end
+
+--- Increment generation and push reload event immediately to all subscribers.
+--- Pure Lua/libuv only (safe to call from libuv timer without fast-event errors).
+--- @param directory_id integer
+function PreLiveServer:_broadcast_reload(directory_id)
+  local entry = self._dirs[directory_id]
+  if not entry then
+    return
+  end
+
+  entry.generation = entry.generation + 1
+  local gen = entry.generation
+
+  local targets = {}
+  for sub in pairs(entry.subscribers) do
+    targets[#targets + 1] = sub
+  end
+  for i = 1, #targets do
+    local sub = targets[i]
+    sub.res:write_sse({
+      id = gen,
+      event = "reload",
+      data = tostring(gen),
+    }, function(err)
+      if err then
+        sub.close()
+      end
+    end)
+  end
+end
+
+--- Push cursor-line sync event to all SSE subscribers of a directory.
+--- @param directory_id integer
+--- @param line integer
+function PreLiveServer:_broadcast_cursor(directory_id, line)
+  local entry = self._dirs[directory_id]
+  if not entry then
+    return
+  end
+  local payload = string.format('{"line":%d}', line)
+  local targets = {}
+  for sub in pairs(entry.subscribers) do
+    targets[#targets + 1] = sub
+  end
+  for i = 1, #targets do
+    local sub = targets[i]
+    sub.res:write_sse({
+      event = "cursor",
+      data = payload,
+    }, function(err)
+      if err then
+        sub.close()
+      end
+    end)
+  end
+end
+
+function PreLiveServer:_send_keepalive()
+  for _, entry in pairs(self._dirs) do
+    local targets = {}
+    for sub in pairs(entry.subscribers) do
+      targets[#targets + 1] = sub
+    end
+    for i = 1, #targets do
+      local sub = targets[i]
+      sub.res:write_sse({ comment = "keep-alive" }, function(err)
+        if err then
+          sub.close()
+        end
+      end)
+    end
+  end
 end
 
 --- Get a list of directories being served.
@@ -172,19 +456,29 @@ end
 function PreLiveServer:get_served_directories()
   local result = {}
   for id, v in pairs(self._dirs) do
-    table.insert(result, { dir = v.dir, url = self:_get_url(id) })
+    result[#result + 1] = { dir = v.dir, url = self:_get_url(id) }
   end
   return result
 end
 
---- Close the server.
+--- Close the server and release all timers, watchers, SSE streams, and autocmds.
 function PreLiveServer:close()
-  --- Remove all directories.
+  safe_close_timer(self._keepalive_timer)
+  self._keepalive_timer = nil
+
+  local dirs = {}
   for _, v in pairs(self._dirs) do
-    self:remove_directory(v.dir)
+    dirs[#dirs + 1] = v.dir
+  end
+  for i = 1, #dirs do
+    self:remove_directory(dirs[i])
   end
 
-  --- Close the server.
+  if self._markdown_service then
+    self._markdown_service:close()
+    self._markdown_service = nil
+  end
+
   self._dirs = {}
   self._next_id = 1
   if self._instance then
@@ -192,70 +486,87 @@ function PreLiveServer:close()
     self._instance = nil
   end
 
-  --- Remove the autocmd.
   if self._cleanup_autocmd then
-    vim.api.nvim_del_autocmd(self._cleanup_autocmd)
+    pcall(vim.api.nvim_del_autocmd, self._cleanup_autocmd)
     self._cleanup_autocmd = nil
   end
 end
 
 --- @async
---- Handle `/update` endpoint.
---- This endpoint is long-polling.
+--- Handle `/events/{id}` SSE endpoint.
 --- @param req prelive.http.Request
 --- @param res prelive.http.Response
-function PreLiveServer:_handle_update(req, res)
-  -- get the directory from the path
-  local m = req.path:match("/update/(.+)")
-  if not m then
-    log.warn("Invalid path: %s", req.path)
+function PreLiveServer:_handle_events(req, res)
+  local m = req.path:match("^/events/(%d+)$")
+  local id = m and tonumber(m) or nil
+  local entry = id and self._dirs[id] or nil
+  if not entry then
     res:write_header(http.status.NOT_FOUND)
     return
   end
 
-  --- Get the directory id.
-  local id = tonumber(m)
-  if not id or not self._dirs[id] then
-    log.warn("Invalid id: %s", id)
-    res:write_header(http.status.NOT_FOUND)
+  local err = res:start_sse()
+  if err then
+    res:end_stream()
     return
   end
 
-  --- Wait for update. If timeout, return 304.
-  local elapsed = 0
-  local thread = coroutine.running()
-  local timer = vim.uv.new_timer()
+  local socket = res:get_socket()
+  local sub --- @type prelive.SseSubscriber
+  local closed = false
 
-  if timer == nil then
-    return
+  local function cleanup()
+    if closed then
+      return
+    end
+    closed = true
+    entry.subscribers[sub] = nil
+    if not socket:is_closing() then
+      pcall(function()
+        socket:read_stop()
+      end)
+    end
+    res:end_stream()
   end
 
-  timer:start(CHECK_INTERVAL, CHECK_INTERVAL, function()
-    elapsed = elapsed + CHECK_INTERVAL
+  sub = { res = res, close = cleanup }
+  entry.subscribers[sub] = true
+  self._instance:set_connection_close_hook(socket, cleanup)
 
-    if not self._dirs[id] then
-      coroutine.resume(thread, http.status.INTERNAL_SERVER_ERROR)
-      return
-    end
+  -- Passive read_start detects client FIN/disconnect immediately
+  if not socket:is_closing() then
+    pcall(function()
+      socket:read_start(function(rerr, chunk)
+        if rerr or not chunk then
+          cleanup()
+        end
+      end)
+    end)
+  end
 
-    if elapsed >= TIMEOUT then
-      coroutine.resume(thread, http.status.NOT_MODIFIED)
-      return
-    end
-
-    if self._dirs[id].update_detected then
-      coroutine.resume(thread, http.status.OK)
-      return
-    end
-  end)
-
-  --- Wait for resume and return status code.
-  local code = coroutine.yield() --- @type number
-  timer:close()
-  --- @cast code integer
-  res:write_header(code)
-  if self._dirs[id] then
-    self._dirs[id].update_detected = false
+  -- Send initial retry hint + catch-up reload if client missed a generation
+  local params = url_util.parse_query(req.query)
+  local client_gen = tonumber(req.headers:get("Last-Event-Id")) or tonumber(params.gen)
+  if client_gen and client_gen < entry.generation then
+    res:write_sse({
+      retry = RETRY_INTERVAL_MS,
+      id = entry.generation,
+      event = "reload",
+      data = tostring(entry.generation),
+    }, function(werr)
+      if werr then
+        cleanup()
+      end
+    end)
+  else
+    res:write_sse({
+      retry = RETRY_INTERVAL_MS,
+      comment = "connected",
+    }, function(werr)
+      if werr then
+        cleanup()
+      end
+    end)
   end
 end
 
@@ -263,6 +574,7 @@ end
 --- @param dir string
 --- @return integer?
 function PreLiveServer:_get_directory_id(dir)
+  dir = util.normalize_dir(dir)
   for id, v in pairs(self._dirs) do
     if v.dir == dir then
       return id
@@ -271,24 +583,29 @@ function PreLiveServer:_get_directory_id(dir)
   return nil
 end
 
---- Create a prewrite hook function for static files.
---- @param id integer The id of the directory.
+--- Create a prewrite hook function for static HTML files (injects external CSP-safe reload script).
+--- @param id integer
 --- @return prelive.http.middleware.static_prewrite
 function PreLiveServer:_create_prewrite_static(id)
-  local inject_js = INJECT_JS_TEMPLATE:gsub("{directory_id}", id)
-
-  --- prewrite hook function for static files.
   return function(res, _, body)
-    if res.headers:get("Content-Type") ~= "text/html" then
+    local ct = res.headers:get("Content-Type") or ""
+    if not vim.startswith(ct, "text/html") then
       return body
     end
 
-    -- inject javascript code to auto-reload.
-    for _, pos in ipairs(INJECT_POS_CANDIDATES) do
-      local start, _ = body:find(pos, 1, true)
+    local gen = self._dirs[id] and self._dirs[id].generation or 0
+    local inject_tag = string.format(
+      '<script src="%s" data-dir-id="%d" data-gen="%d" defer></script>',
+      RELOAD_JS_PATH,
+      id,
+      gen
+    )
+
+    for i = 1, #INJECT_POS_CANDIDATES do
+      local start = body:find(INJECT_POS_CANDIDATES[i], 1, true)
       if start then
-        res.headers:set("Content-Length", tostring(#body + #inject_js))
-        return body:sub(1, start - 1) .. inject_js .. body:sub(start)
+        res.headers:set("Content-Length", tostring(#body + #inject_tag))
+        return body:sub(1, start - 1) .. inject_tag .. body:sub(start)
       end
     end
 
@@ -296,11 +613,11 @@ function PreLiveServer:_create_prewrite_static(id)
   end
 end
 
---- Create a middleware to track changes in the directory.
---- @param dir string The directory to watch.
---- @param path string The path to serve.
---- @param directory_id integer The id of the directory.
---- @return prelive.http.MiddlewareHandler middleware
+--- Create middleware to track accessed files in the directory safely.
+--- @param dir string
+--- @param path string
+--- @param directory_id integer
+--- @return prelive.http.MiddlewareHandler
 function PreLiveServer:_track_changes(dir, path, directory_id)
   local track_status = {
     [http.status.OK] = true,
@@ -311,28 +628,30 @@ function PreLiveServer:_track_changes(dir, path, directory_id)
   return function(req, res, donext)
     donext(req, res)
 
-    -- track the requested files.
-    local requested_path = req.path:gsub("^" .. path, "")
-    local status = res:get_status()
-    if track_status[status] then
-      local file = vim.fs.joinpath(dir, requested_path)
-      if self._dirs[directory_id] and self._dirs[directory_id].watcher then
-        self._dirs[directory_id].watcher:add_watch_file(file)
+    local status_code = res:get_status()
+    if track_status[status_code] then
+      local entry = self._dirs[directory_id]
+      if entry and entry.watcher then
+        local file = req._resolved_file
+        if not file and vim.startswith(req.path, path) then
+          local rel = "/" .. req.path:sub(#path + 1)
+          local candidate = util.normalize_dir(vim.fs.joinpath(dir, rel))
+          if util.relative_path(candidate, dir, false) then
+            file = candidate
+          end
+        end
+        if file and util.relative_path(file, dir, false) then
+          entry.watcher:add_watch_file(file)
+        end
       end
     end
   end
 end
 
---- Get the path to serve the directory.
---- @param id integer The id of the directory.
---- @return string path
 function PreLiveServer:_get_serve_path(id)
   return string.format("/static/%s/", id)
 end
 
---- Get the URL of the directory.
---- @param id integer The id of the directory.
---- @return string url
 function PreLiveServer:_get_url(id)
   return string.format("http://%s:%d%s", self._host, self._instance:get_bound_port(), self:_get_serve_path(id))
 end
