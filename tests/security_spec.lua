@@ -270,9 +270,17 @@ describe("security regressions", function()
     end)
 
     it("should block binding to non-loopback host unless security.allow_remote = true", function()
-      local ok, err = pcall(config.setup, { server = { host = "0.0.0.0" } })
-      assert.is_false(ok)
-      assert.is_truthy(tostring(err):find("non%-loopback"))
+      -- Rejected without raising: warns and falls back to loopback.
+      local notified ---@type string?
+      local orig_notify = vim.notify
+      vim.notify = function(msg)
+        notified = msg
+      end
+      local ok = pcall(config.setup, { server = { host = "0.0.0.0" } })
+      vim.notify = orig_notify
+      assert.is_true(ok)
+      assert.are_equal("127.0.0.1", config.get().server.host)
+      assert.is_truthy(notified and notified:find("non%-loopback"))
 
       config.setup({ server = { host = "0.0.0.0" }, security = { allow_remote = true } })
       assert.are_equal("0.0.0.0", config.get().server.host)

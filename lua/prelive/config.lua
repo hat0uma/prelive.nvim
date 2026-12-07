@@ -11,6 +11,9 @@ local LOOPBACK_HOSTS = {
   ["localhost"] = true,
 }
 
+--- Host used when a non-loopback host is configured without `security.allow_remote`.
+local FALLBACK_HOST = "127.0.0.1"
+
 --- @class prelive.Config
 M.defaults = {
   --- @class prelive.Config.Server
@@ -170,12 +173,18 @@ local function validate_config(cfg)
   util.validate("markdown.extensions", cfg.markdown.extensions, "table", false)
 
   if not cfg.security.allow_remote and not LOOPBACK_HOSTS[cfg.server.host:lower()] then
-    error(
+    -- Notify instead of raising, so users get a readable message rather than a
+    -- Lua stack trace, and keep the plugin usable on a safe loopback address.
+    vim.notify(
       string.format(
-        "prelive: refusing to bind to non-loopback host '%s' (set security.allow_remote = true to override)",
-        cfg.server.host
-      )
+        "refusing to bind to non-loopback host '%s'; falling back to '%s' (set security.allow_remote = true to override)",
+        cfg.server.host,
+        FALLBACK_HOST
+      ),
+      vim.log.levels.WARN,
+      { title = "prelive" }
     )
+    cfg.server.host = FALLBACK_HOST
   end
 end
 

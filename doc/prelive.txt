@@ -84,7 +84,7 @@ The `setup` function accepts a table with the following options:
     require('prelive').setup {
       server = {
         --- The host to bind the server to.
-        --- Non-loopback hosts are rejected unless `security.allow_remote = true`.
+        --- Non-loopback hosts fall back to "127.0.0.1" (with a warning) unless `security.allow_remote = true`.
         host = "127.0.0.1",
 
         --- The port to bind the server to.
