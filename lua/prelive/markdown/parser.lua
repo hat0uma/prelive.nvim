@@ -1153,7 +1153,7 @@ local function parse_blocks(lines, line_offset, opts, state, depth)
         while i <= total do
           local nl = lines[i]
           if is_blank(nl) then
-            -- Check if next non-blank line continues this list item (indented)
+            -- Scan the entire blank-line run once to avoid O(n^2) re-scanning
             local look = i + 1
             while look <= total and is_blank(lines[look]) do
               look = look + 1
@@ -1161,9 +1161,11 @@ local function parse_blocks(lines, line_offset, opts, state, depth)
             if look <= total then
               local next_sp = #(s_match(lines[look], "^( *)") or "")
               if next_sp >= content_col then
-                in_n = in_n + 1
-                item_lines[in_n] = ""
-                i = i + 1
+                for _ = i, look - 1 do
+                  in_n = in_n + 1
+                  item_lines[in_n] = ""
+                end
+                i = look
               else
                 break
               end
@@ -1281,7 +1283,15 @@ function M.render(text, opts)
   return M.parse(text, opts).html
 end
 
---- Fast FNV-1a 32-bit hash for cache keys (pure Lua / LuaJIT bit).
+local function mul32(a, b)
+  local a_lo = a % 65536
+  local a_hi = (a - a_lo) / 65536
+  local b_lo = b % 65536
+  local b_hi = (b - b_lo) / 65536
+  return ((a_lo * b_lo) + ((a_lo * b_hi + a_hi * b_lo) % 65536) * 65536) % 0x100000000
+end
+
+--- Fast 64-bit split hash for cache keys (pure Lua / LuaJIT bit, 32-bit exact multiply).
 --- @param str string
 --- @return string
 function M.hash(str)
@@ -1289,10 +1299,10 @@ function M.hash(str)
   if has_bit then
     for i = 1, #str do
       local b = s_byte(str, i)
-      h1 = bit.bxor(h1, b)
-      h1 = (h1 * 0x01000193) % 0x100000000
-      h2 = bit.bxor(h2, b + i)
-      h2 = (h2 * 0x85ebca6b) % 0x100000000
+      h1 = bit.bxor(h1, b) % 0x100000000
+      h1 = mul32(h1, 0x01000193)
+      h2 = bit.bxor(h2, b + i) % 0x100000000
+      h2 = mul32(h2, 0x85ebca6b)
     end
   else
     for i = 1, #str do

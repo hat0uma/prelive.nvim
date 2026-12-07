@@ -13,9 +13,14 @@
     fragmentUrl: root.dataset.fragmentUrl || "",
     syncScroll: root.dataset.syncScroll !== "false",
     mermaidSrc: root.dataset.mermaidSrc || "",
+    docPath: root.dataset.docPath || "",
   };
 
   let lastEtag = root.dataset.etag || "";
+  let currentGen = (() => {
+    const m = config.eventsUrl.match(/[?&]gen=([^&]+)/);
+    return m ? decodeURIComponent(m[1]) : null;
+  })();
   const reducedMotionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
   const darkSchemeQuery = window.matchMedia("(prefers-color-scheme: dark)");
 
@@ -77,7 +82,7 @@
   }
 
   function ensureMermaidLoaded() {
-    if (typeof window.mermaid !== "undefined") {
+    if (typeof window.mermaid !== "undefined" && typeof window.mermaid.render === "function") {
       return Promise.resolve(window.mermaid);
     }
     if (!config.mermaidSrc) {
@@ -91,9 +96,16 @@
       script.src = config.mermaidSrc;
       script.async = true;
       script.addEventListener("load", () => {
-        resolve(typeof window.mermaid !== "undefined" ? window.mermaid : null);
+        if (typeof window.mermaid !== "undefined" && typeof window.mermaid.render === "function") {
+          resolve(window.mermaid);
+        } else {
+          script.remove();
+          mermaidLoadPromise = null;
+          resolve(null);
+        }
       });
       script.addEventListener("error", () => {
+        script.remove();
         mermaidLoadPromise = null;
         resolve(null);
       });
@@ -125,10 +137,22 @@
 
     try {
       const mermaidLib = await ensureMermaidLoaded();
-      if (!mermaidLib) return;
-
       const currentBlocks = container.querySelectorAll(".prelive-mermaid");
       if (currentBlocks.length === 0) return;
+
+      if (!mermaidLib) {
+        for (let i = 0; i < currentBlocks.length; i++) {
+          const wrap = currentBlocks[i];
+          const pre = wrap.querySelector("pre.mermaid");
+          if (!pre) continue;
+          clearMermaidOutput(wrap);
+          const errBox = document.createElement("div");
+          errBox.className = "prelive-mermaid-error";
+          errBox.textContent = "Mermaid load error: failed to load Mermaid library.";
+          wrap.insertBefore(errBox, pre);
+        }
+        return;
+      }
 
       const themeName = isDarkThemeActive() ? "dark" : "default";
       if (lastInitializedTheme !== themeName) {
@@ -136,6 +160,7 @@
           mermaidLib.initialize({
             startOnLoad: false,
             securityLevel: "strict",
+            suppressErrorRendering: true,
             theme: themeName,
           });
           lastInitializedTheme = themeName;
@@ -332,10 +357,15 @@
       const res = await fetch(config.fragmentUrl, { method: "GET", cache: "no-store", headers });
       if (res.status === 304) return;
       if (!res.ok) return;
-      const nextEtag = res.headers.get("ETag");
-      if (nextEtag) lastEtag = nextEtag;
+      const nextEtag = res.headers && typeof res.headers.get === "function" ? res.headers.get("ETag") : null;
 
       const html = await res.text();
+      if (/^\s*<!doctype\s+html/i.test(html) || /^\s*<html[\s>]/i.test(html)) {
+        if (typeof location !== "undefined" && typeof location.reload === "function") {
+          location.reload();
+        }
+        return;
+      }
       const doc = new DOMParser().parseFromString(`<div id="__prelive_tmp__">${html}</div>`, "text/html");
       const nextRoot = doc.getElementById("__prelive_tmp__");
       if (!nextRoot) return;
@@ -345,6 +375,7 @@
         rafApplyId = 0;
         const anchor = captureScrollAnchor();
         morphChildren(container, nextRoot);
+        if (nextEtag) lastEtag = nextEtag;
         enhanceCodeBlocks();
         renderMermaidBlocks();
         restoreScrollAnchor(anchor);
@@ -442,10 +473,20 @@
     retryTimerId = setTimeout(() => { retryTimerId = 0; connect(); }, delay);
   }
 
+  function buildEventsUrl() {
+    if (!config.eventsUrl) return "";
+    if (currentGen === null) return config.eventsUrl;
+    if (/[?&]gen=/.test(config.eventsUrl)) {
+      return config.eventsUrl.replace(/([?&]gen=)[^&]*/, `$1${encodeURIComponent(currentGen)}`);
+    }
+    const sep = config.eventsUrl.includes("?") ? "&" : "?";
+    return `${config.eventsUrl}${sep}gen=${encodeURIComponent(currentGen)}`;
+  }
+
   function connect() {
-    if (shutdown || !config.eventsUrl) return;
+    if (shutdown || !config.eventsUrl || document.hidden) return;
     closeEventSource();
-    const es = new EventSource(config.eventsUrl);
+    const es = new EventSource(buildEventsUrl());
     eventSource = es;
 
     es.addEventListener("open", () => {
@@ -455,13 +496,18 @@
       if (wasReconnect) fetchAndPatch();
     });
 
-    es.addEventListener("reload", () => {
+    es.addEventListener("reload", (ev) => {
+      const nextGen = (ev && (ev.lastEventId || ev.data)) || "";
+      if (nextGen) currentGen = String(nextGen);
       fetchAndPatch();
     });
 
     es.addEventListener("cursor", (ev) => {
       try {
         const payload = JSON.parse(ev.data || "{}");
+        if (typeof payload.doc === "string" && payload.doc && config.docPath && payload.doc !== config.docPath) {
+          return;
+        }
         if (typeof payload.line === "number") scheduleCursorSync(payload.line);
       } catch (_err) {}
     });
@@ -474,16 +520,28 @@
 
     es.addEventListener("error", () => {
       closeEventSource();
-      scheduleReconnect();
+      if (!document.hidden) scheduleReconnect();
     });
   }
 
   window.addEventListener("pagehide", closeEventSource);
-  document.addEventListener("visibilitychange", () => {
-    if (!document.hidden && !eventSource && !shutdown) {
+  window.addEventListener("pageshow", (ev) => {
+    if (ev && ev.persisted && !shutdown) {
       if (retryTimerId) { clearTimeout(retryTimerId); retryTimerId = 0; }
       retryAttempt = 0;
       connect();
+      fetchAndPatch();
+    }
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      if (retryTimerId) { clearTimeout(retryTimerId); retryTimerId = 0; }
+      closeEventSource();
+    } else if (!eventSource && !shutdown) {
+      if (retryTimerId) { clearTimeout(retryTimerId); retryTimerId = 0; }
+      retryAttempt = 0;
+      connect();
+      fetchAndPatch();
     }
   });
 

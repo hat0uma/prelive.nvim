@@ -291,7 +291,7 @@ describe("security regressions", function()
   end)
 
   describe("4. Static & Markdown middleware traversal, symlink, XSS, ETag & HEAD", function()
-    local base_dir, root_dir, sibling_dir, mw, md_mw
+    local base_dir, root_dir, sibling_dir, mw, md_mw, has_symlinks
 
     before_each(function()
       base_dir = vim.fn.tempname()
@@ -303,8 +303,11 @@ describe("security regressions", function()
       vim.fn.writefile({ "<h1>hello</h1>" }, vim.fs.joinpath(root_dir, "index.html"))
       vim.fn.writefile({ "TOP_SECRET" }, vim.fs.joinpath(sibling_dir, "secret.txt"))
       vim.fn.writefile({ "# SECRET MD" }, vim.fs.joinpath(sibling_dir, "secret.md"))
-      vim.uv.fs_symlink(vim.fs.joinpath(sibling_dir, "secret.txt"), vim.fs.joinpath(root_dir, "escape_link.txt"))
-      vim.uv.fs_symlink(vim.fs.joinpath(sibling_dir, "secret.md"), vim.fs.joinpath(root_dir, "escape_link.md"))
+      local ok_link1 =
+        vim.uv.fs_symlink(vim.fs.joinpath(sibling_dir, "secret.txt"), vim.fs.joinpath(root_dir, "escape_link.txt"))
+      local ok_link2 =
+        vim.uv.fs_symlink(vim.fs.joinpath(sibling_dir, "secret.md"), vim.fs.joinpath(root_dir, "escape_link.md"))
+      has_symlinks = ok_link1 == true and ok_link2 == true
 
       mw = static("/static/1/", root_dir)
       md_mw = markdown_mw("/static/1/", root_dir, {
@@ -320,11 +323,14 @@ describe("security regressions", function()
     end)
 
     it("should block directory traversal, sibling prefix bypass, and symlink escape in static", function()
-      for _, bad_path in ipairs({
+      local bad_paths = {
         "/static/1/../../etc/passwd",
         "/static/1/../site_secret/secret.txt",
-        "/static/1/escape_link.txt",
-      }) do
+      }
+      if has_symlinks then
+        bad_paths[#bad_paths + 1] = "/static/1/escape_link.txt"
+      end
+      for _, bad_path in ipairs(bad_paths) do
         local sock = create_dummy_socket()
         local res = HTTPResponse:new(sock)
         mw(make_req("GET", bad_path), res, function() end)
@@ -334,10 +340,13 @@ describe("security regressions", function()
     end)
 
     it("should block traversal and symlink escape in markdown middleware", function()
-      for _, bad_path in ipairs({
+      local bad_paths = {
         "/static/1/../site_secret/secret.md",
-        "/static/1/escape_link.md",
-      }) do
+      }
+      if has_symlinks then
+        bad_paths[#bad_paths + 1] = "/static/1/escape_link.md"
+      end
+      for _, bad_path in ipairs(bad_paths) do
         local sock = create_dummy_socket()
         local res = HTTPResponse:new(sock)
         md_mw(make_req("GET", bad_path), res, function() end)
@@ -349,12 +358,38 @@ describe("security regressions", function()
     it("should escape HTML special characters in directory listing", function()
       local subdir = vim.fs.joinpath(root_dir, "list")
       vim.fn.mkdir(subdir, "p")
-      vim.fn.writefile({ "x" }, vim.fs.joinpath(subdir, '"><img src=x onerror=alert(1)>.txt'))
-      local sock = create_dummy_socket()
-      local res = HTTPResponse:new(sock)
-      mw(make_req("GET", "/static/1/list/"), res, function() end)
-      assert.are_equal(status.OK, res:get_status())
-      assert.is_nil(sock.data:find("<img src=x onerror=alert(1)>", 1, true))
+      -- Portable filename with `&` and `'` (valid on both POSIX and Windows NTFS)
+      vim.fn.writefile({ "x" }, vim.fs.joinpath(subdir, "a'&b.txt"))
+
+      local sock_disk = create_dummy_socket()
+      local res_disk = HTTPResponse:new(sock_disk)
+      mw(make_req("GET", "/static/1/list/"), res_disk, function() end)
+      assert.are_equal(status.OK, res_disk:get_status())
+      assert.is_truthy(sock_disk.data:find("a&#39;&amp;b.txt", 1, true))
+
+      -- Mock vim.fs.dir to also verify escaping of `"`, `<`, `>` on all platforms including Windows
+      local orig_fs_dir = vim.fs.dir
+      vim.fs.dir = function()
+        local items = { { '"><img src=x onerror=alert(1)>.txt', "file" } }
+        local idx = 0
+        return function()
+          idx = idx + 1
+          local item = items[idx]
+          if item then
+            return item[1], item[2]
+          end
+        end
+      end
+      local ok, err = pcall(function()
+        local sock = create_dummy_socket()
+        local res = HTTPResponse:new(sock)
+        mw(make_req("GET", "/static/1/list/"), res, function() end)
+        assert.are_equal(status.OK, res:get_status())
+        assert.is_nil(sock.data:find("<img src=x onerror=alert(1)>", 1, true))
+        assert.is_truthy(sock.data:find("&quot;&gt;&lt;img", 1, true))
+      end)
+      vim.fs.dir = orig_fs_dir
+      assert(ok, err)
     end)
 
     it("should return 304 Not Modified on ETag / If-Modified-Since match and support HEAD", function()

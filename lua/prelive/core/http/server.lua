@@ -39,6 +39,22 @@ HTTPServer.__index = HTTPServer
 --- @alias prelive.http.Server.Middleware { name?: string, pattern: string, is_prefix: boolean, method?: string, handler: prelive.http.MiddlewareHandler }
 --- @alias prelive.http.Server.Route { pattern: string, is_prefix: boolean, method?: string, handler: prelive.http.RequestHandler }
 
+local function format_host_port(addr, port)
+  local host = addr:find(":", 1, true) and not addr:match("^%[.*%]$") and ("[" .. addr .. "]") or addr
+  return string.format("%s:%s", host, port)
+end
+
+local function resolve_bind_addr(addr)
+  if addr:lower() == "localhost" then
+    return "127.0.0.1"
+  end
+  local unbracketed = addr:match("^%[(.-)%]$")
+  if unbracketed then
+    return unbracketed
+  end
+  return addr
+end
+
 --- Create a new HTTPServer.
 --- @param addr string
 --- @param port integer
@@ -55,7 +71,7 @@ function HTTPServer:new(addr, port, options)
     _routes = {},
     _middlewares = {},
     _server = vim.uv.new_tcp(),
-    _default_host = ("%s:%s"):format(addr, port),
+    _default_host = format_host_port(addr, port),
     _connections = {},
     _options = options,
   }, self)
@@ -64,14 +80,19 @@ end
 --- Start listening and serving.
 --- @return boolean success, string? err
 function HTTPServer:start_serve()
-  local ok, _, err_msg = self._server:bind(self._addr, self._port)
+  local bind_addr = resolve_bind_addr(self._addr)
+  local call_ok, ok, _, err_msg = pcall(self._server.bind, self._server, bind_addr, self._port)
+  if not call_ok then
+    local err = string.format("bind on `%s:%d` failed: %s", self._addr, self._port, tostring(ok))
+    return false, err
+  end
   if not ok then
-    local err = string.format("bind on `%s:%d` failed: %s", self._addr, self._port, err_msg)
+    local err = string.format("bind on `%s:%d` failed: %s", self._addr, self._port, tostring(err_msg))
     return false, err
   end
 
   local bound_port = self:get_bound_port() or self._port
-  self._default_host = ("%s:%d"):format(self._addr, bound_port)
+  self._default_host = format_host_port(self._addr, bound_port)
 
   ok, _, err_msg = self._server:listen(self._options.tcp_max_backlog or 128, function(err)
     if err then
@@ -311,6 +332,10 @@ function HTTPServer:get(path, handler)
   self:_add_route(path, "GET", handler)
 end
 
+function HTTPServer:head(path, handler)
+  self:_add_route(path, "HEAD", handler)
+end
+
 function HTTPServer:put(path, handler)
   self:_add_route(path, "PUT", handler)
 end
@@ -323,7 +348,7 @@ function HTTPServer:delete(path, handler)
   self:_add_route(path, "DELETE", handler)
 end
 
---- Add a middleware.
+--- Add a middleware (copy-on-write so in-flight requests retain a stable snapshot).
 --- @param path string
 --- @param handler prelive.http.MiddlewareHandler
 --- @param name? string
@@ -332,25 +357,34 @@ function HTTPServer:use(path, handler, name)
   util.validate("handler", handler, "function", false, "prelive.http.MiddlewareHandler")
   util.validate("name", name, "string", true)
 
-  table.insert(self._middlewares, {
+  local next_middlewares = {}
+  for i = 1, #self._middlewares do
+    next_middlewares[i] = self._middlewares[i]
+  end
+  next_middlewares[#next_middlewares + 1] = {
     name = name,
     pattern = path,
     is_prefix = vim.endswith(path, "/"),
     handler = handler,
-  })
+  }
+  self._middlewares = next_middlewares
 end
 
---- Remove all middlewares matching `name`.
+--- Remove all middlewares matching `name` (copy-on-write for in-flight dispatch safety).
 --- @param name string
 function HTTPServer:remove_middleware(name)
+  local next_middlewares = {}
   local removed = false
-  for i = #self._middlewares, 1, -1 do
+  for i = 1, #self._middlewares do
     if self._middlewares[i].name == name then
-      table.remove(self._middlewares, i)
       removed = true
+    else
+      next_middlewares[#next_middlewares + 1] = self._middlewares[i]
     end
   end
-  if not removed then
+  if removed then
+    self._middlewares = next_middlewares
+  else
     log.warn("middleware '%s' not found", name)
   end
 end

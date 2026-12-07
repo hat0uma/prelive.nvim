@@ -81,4 +81,32 @@ describe("Watcher", function()
     assert.is_false(called)
     assert.are.same({}, watcher._watch_files)
   end)
+
+  it("should bound missing watched files and drop stale callbacks across clear()", function()
+    watcher = Watcher:new({ mode = "hybrid", max_files = 10, max_missing_files = 4, debounce_ms = 20 })
+    local called = false
+    watcher:watch(function()
+      called = true
+    end)
+
+    for i = 1, 12 do
+      watcher:add_watch_file(vim.fs.joinpath(tmp_dir, ("missing_%d.md"):format(i)))
+    end
+    vim.wait(80, function()
+      return false
+    end)
+
+    local count = 0
+    for _ in pairs(watcher._watch_files) do
+      count = count + 1
+    end
+    assert.is_true(count <= 5, "expected bounded missing files, got " .. tostring(count))
+
+    watcher:_enqueue_change(tmp_file)
+    watcher:clear()
+    vim.wait(80, function()
+      return false
+    end)
+    assert.is_false(called, "callbacks queued before clear() must not fire after clear()")
+  end)
 end)

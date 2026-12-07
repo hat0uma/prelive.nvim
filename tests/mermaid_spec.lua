@@ -39,6 +39,14 @@ describe("markdown Mermaid preview", function()
       mermaid_src = "/path/to/mermaid.min.js",
     })
     assert.is_truthy(local_csp:find("script-src 'self';", 1, true))
+
+    -- Malformed HTTPS URL with CSP directives must be rejected
+    local injected_csp = template.build_csp_header({
+      mermaid_enabled = true,
+      mermaid_src = "https://cdn.example.com; script-src 'unsafe-inline'/mermaid.js",
+    })
+    assert.is_truthy(injected_csp:find("script-src 'self';", 1, true))
+    assert.is_nil(injected_csp:find("cdn.example.com", 1, true))
   end)
 
   it("should include Mermaid script tag and strict client rendering logic", function()
@@ -50,7 +58,9 @@ describe("markdown Mermaid preview", function()
       mermaid_src = "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js",
     })
     assert.is_nil(page:find('<script src="https://cdn.jsdelivr.net', 1, true))
-    assert.is_truthy(page:find('data-mermaid-src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"', 1, true))
+    assert.is_truthy(
+      page:find('data-mermaid-src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"', 1, true)
+    )
 
     local js = template.get_js()
     assert.is_truthy(js:find('securityLevel: "strict"', 1, true))

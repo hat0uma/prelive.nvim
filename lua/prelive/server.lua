@@ -2,6 +2,7 @@ local MarkdownService = require("prelive.markdown")
 local Watcher = require("prelive.watcher")
 local http = require("prelive.core.http")
 local log = require("prelive.core.log")
+local md_parser = require("prelive.markdown.parser")
 local md_template = require("prelive.markdown.template")
 local url_util = require("prelive.core.http.util.url")
 local util = require("prelive.util")
@@ -20,19 +21,21 @@ local RELOAD_JS_BODY = [==[
   const script = document.currentScript;
   const dataset = script && script.dataset ? script.dataset : {};
   const dirId = dataset.dirId || "";
-  const initGen = dataset.gen || "0";
+  let currentGen = dataset.gen || "0";
   const reloadMode = dataset.reloadMode === "morph" ? "morph" : "full";
   const morphSelector = dataset.morphSelector || "body";
   if (!dirId) return;
 
   let es = null;
   let retryDelay = 500;
+  let retryTimerId = 0;
   let stopped = false;
   let isFetching = false;
   let pendingUpdate = false;
   let rafApplyId = 0;
 
   function closeES() {
+    if (retryTimerId) { clearTimeout(retryTimerId); retryTimerId = 0; }
     if (es) { es.close(); es = null; }
   }
 
@@ -53,6 +56,16 @@ local RELOAD_JS_BODY = [==[
     }
   }
 
+  function isStatefulFormEl(el) {
+    return el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT";
+  }
+
+  function sameFormIdentity(a, b) {
+    return (a.getAttribute("id") || "") === (b.getAttribute("id") || "") &&
+      (a.getAttribute("name") || "") === (b.getAttribute("name") || "") &&
+      (a.getAttribute("type") || "") === (b.getAttribute("type") || "");
+  }
+
   function morphNode(oldNode, newNode) {
     if (oldNode.nodeType !== newNode.nodeType ||
         (oldNode.nodeType === Node.ELEMENT_NODE && oldNode.tagName !== newNode.tagName)) {
@@ -64,6 +77,10 @@ local RELOAD_JS_BODY = [==[
       return;
     }
     if (oldNode.nodeType !== Node.ELEMENT_NODE) return;
+    if (isStatefulFormEl(oldNode) && !sameFormIdentity(oldNode, newNode)) {
+      oldNode.replaceWith(newNode.cloneNode(true));
+      return;
+    }
     if (oldNode.isEqualNode(newNode)) return;
 
     const keepScroll = oldNode.tagName === "PRE" || oldNode.tagName === "TABLE";
@@ -80,11 +97,54 @@ local RELOAD_JS_BODY = [==[
   function morphChildren(oldParent, newParent) {
     const oldNodes = Array.from(oldParent.childNodes);
     const newNodes = Array.from(newParent.childNodes);
-    const maxLen = Math.max(oldNodes.length, newNodes.length);
-    for (let i = 0; i < maxLen; i++) {
-      if (!newNodes[i] && oldNodes[i]) oldNodes[i].remove();
-      else if (newNodes[i] && !oldNodes[i]) oldParent.appendChild(newNodes[i].cloneNode(true));
-      else if (oldNodes[i] && newNodes[i]) morphNode(oldNodes[i], newNodes[i]);
+    const oldById = new Map();
+    for (let i = 0; i < oldNodes.length; i++) {
+      const n = oldNodes[i];
+      if (n.nodeType === Node.ELEMENT_NODE) {
+        const id = n.getAttribute("id");
+        if (id && !oldById.has(id)) oldById.set(id, n);
+      }
+    }
+
+    const used = new Set();
+    let oldIdx = 0;
+    for (let i = 0; i < newNodes.length; i++) {
+      const nextNode = newNodes[i];
+      let matched = null;
+      if (nextNode.nodeType === Node.ELEMENT_NODE) {
+        const id = nextNode.getAttribute("id");
+        if (id && oldById.has(id)) {
+          const keyed = oldById.get(id);
+          if (!used.has(keyed)) matched = keyed;
+        }
+      }
+      if (!matched) {
+        while (oldIdx < oldNodes.length && used.has(oldNodes[oldIdx])) oldIdx++;
+        if (oldIdx < oldNodes.length) {
+          const cand = oldNodes[oldIdx];
+          const candId = cand.nodeType === Node.ELEMENT_NODE ? cand.getAttribute("id") : null;
+          const nextId = nextNode.nodeType === Node.ELEMENT_NODE ? nextNode.getAttribute("id") : null;
+          if (!candId || candId === nextId) {
+            matched = cand;
+            oldIdx++;
+          }
+        }
+      }
+
+      const refNode = oldParent.childNodes[i] || null;
+      if (matched) {
+        used.add(matched);
+        if (matched !== refNode) oldParent.insertBefore(matched, refNode);
+        morphNode(matched, nextNode);
+      } else {
+        oldParent.insertBefore(nextNode.cloneNode(true), refNode);
+      }
+    }
+
+    for (let i = 0; i < oldNodes.length; i++) {
+      if (!used.has(oldNodes[i]) && oldNodes[i].parentNode === oldParent) {
+        oldNodes[i].remove();
+      }
     }
   }
 
@@ -115,19 +175,25 @@ local RELOAD_JS_BODY = [==[
       }
       const html = await res.text();
       const doc = new DOMParser().parseFromString(html, "text/html");
-      // Compare <head> inline <style> text and external stylesheet/script URLs so <head>
-      // reference changes fall back to a full reload without extra network fetches.
+      // Compare <head> styles, stylesheets (with media/integrity), and scripts so <head>
+      // changes fall back to a full reload without extra network fetches.
       // Limitation: content edits to external CSS/JS files with unchanged URLs are not
       // detected in morph mode; use reload_mode = "full" when editing external CSS/JS.
       const headAssetSig = (d) => {
         if (!d || !d.head) return "";
         const parts = [];
-        const nodes = d.head.querySelectorAll('link[rel="stylesheet"], script[src], style');
+        const nodes = d.head.querySelectorAll('link[rel~="stylesheet"], script, style');
         for (let i = 0; i < nodes.length; i++) {
           const el = nodes[i];
-          if (el.tagName === "STYLE") parts.push("S:" + (el.textContent || ""));
-          else if (el.tagName === "LINK") parts.push("L:" + (el.getAttribute("href") || ""));
-          else parts.push("J:" + (el.getAttribute("src") || ""));
+          if (el.tagName === "STYLE") {
+            parts.push("S:" + (el.getAttribute("media") || "") + ":" + (el.textContent || ""));
+          } else if (el.tagName === "LINK") {
+            parts.push("L:" + (el.getAttribute("href") || "") + "|" + (el.getAttribute("media") || "") + "|" + (el.getAttribute("integrity") || ""));
+          } else if (el.hasAttribute("src")) {
+            parts.push("J:" + (el.getAttribute("src") || "") + "|" + (el.getAttribute("type") || "") + "|" + (el.getAttribute("integrity") || ""));
+          } else {
+            parts.push("I:" + (el.getAttribute("type") || "") + ":" + (el.textContent || ""));
+          }
         }
         return parts.join("\n");
       };
@@ -142,6 +208,9 @@ local RELOAD_JS_BODY = [==[
         return;
       }
 
+      const nextScript = doc.querySelector('script[src="/__prelive/reload.js"]');
+      const nextGen = nextScript && nextScript.dataset && nextScript.dataset.gen ? nextScript.dataset.gen : null;
+
       const applyMorph = () => {
         rafApplyId = 0;
         const prevWindowX = window.scrollX;
@@ -154,6 +223,7 @@ local RELOAD_JS_BODY = [==[
         }
         syncAttributes(currentTarget, nextTarget);
         morphChildren(currentTarget, nextTarget);
+        if (nextGen) currentGen = nextGen;
 
         currentTarget.scrollLeft = prevTargetX;
         currentTarget.scrollTop = prevTargetY;
@@ -181,6 +251,7 @@ local RELOAD_JS_BODY = [==[
       if (!payload || typeof payload.path !== "string") return;
       const base = `/static/${encodeURIComponent(dirId)}/`;
       const normPath = payload.path.replace(/^\/+/, "");
+      if (normPath.includes("\\") || normPath.split("/").includes("..")) return;
       const anchor = typeof payload.anchor === "string" ? payload.anchor.replace(/^#/, "") : "";
       const curRel = location.pathname.startsWith(base) ? location.pathname.slice(base.length) : null;
       let samePath = curRel === normPath;
@@ -193,8 +264,10 @@ local RELOAD_JS_BODY = [==[
         if (anchor) scrollToAnchor(anchor);
         return;
       }
+      const targetUrl = new URL(base + normPath + (anchor ? "#" + anchor : ""), location.origin);
+      if (targetUrl.origin !== location.origin || !targetUrl.pathname.startsWith(base)) return;
       closeES();
-      location.replace(base + normPath + (anchor ? "#" + anchor : ""));
+      location.replace(targetUrl.pathname + targetUrl.search + targetUrl.hash);
     } catch (_err) {}
   }
 
@@ -208,11 +281,13 @@ local RELOAD_JS_BODY = [==[
   }
 
   function connect() {
-    if (stopped) return;
+    if (stopped || document.hidden) return;
     closeES();
-    es = new EventSource(`/events/${encodeURIComponent(dirId)}?gen=${encodeURIComponent(initGen)}`);
+    es = new EventSource(`/events/${encodeURIComponent(dirId)}?gen=${encodeURIComponent(currentGen)}`);
     es.addEventListener("open", () => { retryDelay = 500; });
-    es.addEventListener("reload", () => {
+    es.addEventListener("reload", (ev) => {
+      const nextGen = (ev && (ev.lastEventId || ev.data)) || "";
+      if (nextGen) currentGen = String(nextGen);
       if (reloadMode === "morph") {
         fetchAndMorph();
       } else {
@@ -227,15 +302,29 @@ local RELOAD_JS_BODY = [==[
     });
     es.addEventListener("error", () => {
       closeES();
-      if (!stopped) {
+      if (!stopped && !document.hidden) {
         const d = retryDelay;
         retryDelay = Math.min(15000, retryDelay * 2);
-        setTimeout(connect, d);
+        retryTimerId = setTimeout(() => { retryTimerId = 0; connect(); }, d);
       }
     });
   }
 
   window.addEventListener("pagehide", closeES);
+  window.addEventListener("pageshow", (ev) => {
+    if (ev && ev.persisted && !stopped) {
+      retryDelay = 500;
+      connect();
+    }
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      closeES();
+    } else if (!stopped && !es) {
+      retryDelay = 500;
+      connect();
+    }
+  });
   connect();
 })();
 ]==]
@@ -267,9 +356,72 @@ end
 --- @field morph_selector? string
 --- @field security? prelive.DirSecurityOpts
 
+local function etag_matches(if_none_match, etag)
+  if not if_none_match or not etag then
+    return false
+  end
+  if if_none_match == "*" then
+    return true
+  end
+  local target = etag:gsub("^W/", "")
+  for token in if_none_match:gmatch("[^,]+") do
+    local cleaned = token:match("^%s*(.-)%s*$"):gsub("^W/", "")
+    if cleaned == target then
+      return true
+    end
+  end
+  return false
+end
+
+--- @async Read a file from disk asynchronously via libuv.
+--- @param filepath string
+--- @return string? content
+--- @return uv.fs_stat.result? stat
+local function read_file_async_uv(filepath)
+  local thread = coroutine.running()
+  vim.uv.fs_open(filepath, "r", 438, function(_, fd)
+    coroutine.resume(thread, fd)
+  end)
+  local fd = coroutine.yield() --- @type integer?
+  if type(fd) ~= "number" then
+    return nil, nil
+  end
+
+  vim.uv.fs_fstat(fd, function(_, stat)
+    coroutine.resume(thread, stat)
+  end)
+  local stat = coroutine.yield() --- @type uv.fs_stat.result?
+  if not stat or stat.type ~= "file" then
+    vim.uv.fs_close(fd, function() end)
+    return nil, nil
+  end
+
+  local chunks = {}
+  local offset = 0
+  while offset < stat.size do
+    local to_read = math.min(65536, stat.size - offset)
+    vim.uv.fs_read(fd, to_read, offset, function(err, data)
+      coroutine.resume(thread, data, err)
+    end)
+    local data, err = coroutine.yield()
+    if err or not data then
+      vim.uv.fs_close(fd, function() end)
+      return nil, nil
+    end
+    if #data == 0 then
+      break
+    end
+    chunks[#chunks + 1] = data
+    offset = offset + #data
+  end
+  vim.uv.fs_close(fd, function() end)
+  return #chunks == 1 and chunks[1] or table.concat(chunks), stat
+end
+
 --- @class prelive.DirEntry
 --- @field dir string
 --- @field serve_dir string
+--- @field root_rev integer
 --- @field generation integer
 --- @field subscribers table<prelive.SseSubscriber, true>
 --- @field debounce_timer? uv.uv_timer_t
@@ -378,74 +530,104 @@ function PreLiveServer:start_serve()
     self:_handle_events(req, res)
   end)
 
+  local function register_get_and_head(route_path, handler)
+    self._instance:get(route_path, handler)
+    self._instance:head(route_path, handler)
+  end
+
+  local function send_asset(req, res, content_type, cache_control, body, etag)
+    if etag then
+      res.headers:set("ETag", etag)
+      if etag_matches(req.headers:get("If-None-Match"), etag) then
+        res.headers:set("Cache-Control", cache_control)
+        res:write_header(http.status.NOT_MODIFIED)
+        return
+      end
+    end
+    res.headers:set("Content-Type", content_type)
+    res.headers:set("Cache-Control", cache_control)
+    res.headers:set("Content-Length", tostring(#body))
+    if req.method == "HEAD" then
+      res:write_header(http.status.OK)
+    else
+      res:write(body)
+    end
+  end
+
   -- Built-in CSP-safe static assets for live-reload and Markdown preview
-  self._instance:get(RELOAD_JS_PATH, function(_, res) --- @async
-    res.headers:set("Content-Type", "application/javascript; charset=utf-8")
-    res.headers:set("Cache-Control", "no-cache")
-    res:write(RELOAD_JS_BODY)
+  register_get_and_head(RELOAD_JS_PATH, function(req, res) --- @async
+    send_asset(req, res, "application/javascript; charset=utf-8", "no-cache", RELOAD_JS_BODY)
   end)
 
-  self._instance:get(md_template.CSS_PATH, function(_, res) --- @async
-    res.headers:set("Content-Type", "text/css; charset=utf-8")
-    res.headers:set("Cache-Control", "public, max-age=3600")
-    res:write(md_template.get_css())
+  register_get_and_head(md_template.CSS_PATH, function(req, res) --- @async
+    send_asset(req, res, "text/css; charset=utf-8", "no-cache", md_template.get_css())
   end)
 
-  self._instance:get(md_template.JS_PATH, function(_, res) --- @async
-    res.headers:set("Content-Type", "application/javascript; charset=utf-8")
-    res.headers:set("Cache-Control", "no-cache")
-    res:write(md_template.get_js())
+  register_get_and_head(md_template.JS_PATH, function(req, res) --- @async
+    send_asset(req, res, "application/javascript; charset=utf-8", "no-cache", md_template.get_js())
   end)
 
   -- Serve bundled (or custom local) mermaid.min.js for 100% offline diagram rendering
   local mermaid_cfg = self._markdown_options.mermaid
-  local is_https_mermaid = mermaid_cfg
-    and type(mermaid_cfg.src) == "string"
-    and mermaid_cfg.src:match("^https://") ~= nil
+  local is_https_mermaid = mermaid_cfg and md_template.extract_https_origin(mermaid_cfg.src) ~= nil
   if mermaid_cfg and mermaid_cfg.enabled ~= false and not is_https_mermaid then
     local custom_path = nil
     if type(mermaid_cfg.src) == "string" and mermaid_cfg.src ~= "" then
-      if not mermaid_cfg.src:match("^[%a][%w%+%-%.]*://") then
-        custom_path = vim.fs.normalize(mermaid_cfg.src)
+      if not mermaid_cfg.src:match("^[%a][%w%+%-%.]*://") and not mermaid_cfg.src:match("^https://") then
+        custom_path = util.normalize_dir(vim.fn.fnamemodify(mermaid_cfg.src, ":p"))
       end
     end
     local cached_custom_fp = nil
     local cached_custom_js = nil
     local bundled_etag = '"prelive-mermaid-11.17.2"'
 
-    self._instance:get(md_template.MERMAID_JS_PATH, function(req, res) --- @async
+    register_get_and_head(md_template.MERMAID_JS_PATH, function(req, res) --- @async
       if custom_path then
-        local stat = vim.uv.fs_stat(custom_path)
+        local thread = coroutine.running()
+        vim.uv.fs_stat(custom_path, function(_, st)
+          coroutine.resume(thread, st)
+        end)
+        local stat = coroutine.yield() --- @type uv.fs_stat.result?
         if not stat or stat.type ~= "file" then
           res:write_header(http.status.NOT_FOUND)
           return
         end
+        local sec = stat.mtime and stat.mtime.sec or 0
         local nsec = stat.mtime and stat.mtime.nsec or 0
-        local custom_etag = string.format('"%x-%x-%x"', stat.size, stat.mtime.sec, nsec)
-        res.headers:set("ETag", custom_etag)
-        res.headers:set("Cache-Control", "no-cache")
-        if req.headers:get("If-None-Match") == custom_etag then
+        local custom_etag = string.format('"%x-%x-%x"', stat.size, sec, nsec)
+        if etag_matches(req.headers:get("If-None-Match"), custom_etag) then
+          res.headers:set("ETag", custom_etag)
+          res.headers:set("Cache-Control", "no-cache")
           res:write_header(http.status.NOT_MODIFIED)
           return
         end
+        if req.method == "HEAD" then
+          res.headers:set("ETag", custom_etag)
+          res.headers:set("Cache-Control", "no-cache")
+          res.headers:set("Content-Type", "application/javascript; charset=utf-8")
+          res.headers:set("Content-Length", tostring(stat.size))
+          res:write_header(http.status.OK)
+          return
+        end
         if cached_custom_fp ~= custom_etag or not cached_custom_js then
-          local f = io.open(custom_path, "rb")
-          if not f then
+          local body, fstat = read_file_async_uv(custom_path)
+          if not body or not fstat then
             res:write_header(http.status.NOT_FOUND)
             return
           end
-          cached_custom_js = f:read("*a")
-          f:close()
+          local fsec = fstat.mtime and fstat.mtime.sec or 0
+          local fnsec = fstat.mtime and fstat.mtime.nsec or 0
+          custom_etag = string.format('"%x-%x-%x"', fstat.size, fsec, fnsec)
+          cached_custom_js = body
           cached_custom_fp = custom_etag
         end
-        res.headers:set("Content-Type", "application/javascript; charset=utf-8")
-        res:write(cached_custom_js)
+        send_asset(req, res, "application/javascript; charset=utf-8", "no-cache", cached_custom_js, custom_etag)
         return
       end
 
-      res.headers:set("ETag", bundled_etag)
-      res.headers:set("Cache-Control", "public, max-age=86400")
-      if req.headers:get("If-None-Match") == bundled_etag then
+      if etag_matches(req.headers:get("If-None-Match"), bundled_etag) then
+        res.headers:set("ETag", bundled_etag)
+        res.headers:set("Cache-Control", "public, max-age=86400")
         res:write_header(http.status.NOT_MODIFIED)
         return
       end
@@ -455,8 +637,7 @@ function PreLiveServer:start_serve()
         res:write_header(http.status.NOT_FOUND)
         return
       end
-      res.headers:set("Content-Type", "application/javascript; charset=utf-8")
-      res:write(js_body)
+      send_asset(req, res, "application/javascript; charset=utf-8", "public, max-age=86400", js_body, bundled_etag)
     end)
   end
 
@@ -478,8 +659,9 @@ function PreLiveServer:start_serve()
       on_cursor_move = function(abs_path, line)
         for id, entry in pairs(self._dirs) do
           local active_dir = entry.serve_dir or entry.dir
-          if util.relative_path(abs_path, active_dir, false) then
-            self:_broadcast_cursor(id, line)
+          local rel = util.relative_path(abs_path, active_dir, false)
+          if rel then
+            self:_broadcast_cursor(id, line, rel)
           end
         end
       end,
@@ -487,9 +669,10 @@ function PreLiveServer:start_serve()
     self._markdown_service:attach_autocmds()
   end
 
-  local success, err = self._instance:start_serve()
-  if not success then
-    log.error("Failed to start the server: %s", err)
+  local call_ok, success, err = pcall(self._instance.start_serve, self._instance)
+  if not call_ok or not success then
+    log.error("Failed to start the server: %s", call_ok and err or tostring(success))
+    self:close()
     return false
   end
 
@@ -547,6 +730,7 @@ function PreLiveServer:add_directory(dir, watch, dir_opts)
   self._dirs[directory_id] = {
     dir = dir,
     serve_dir = dir,
+    root_rev = 0,
     generation = 0,
     subscribers = {},
     debounce_timer = nil,
@@ -561,9 +745,9 @@ function PreLiveServer:add_directory(dir, watch, dir_opts)
     return entry and entry.serve_dir or dir
   end
 
-  -- 1. Watch file changes (register with `path` name so remove_middleware cleans it up!)
+  -- 1. Capture per-request root snapshot and watch accessed files (register with `path` name for cleanup)
+  self._instance:use(path, self:_track_changes(dir, path, directory_id), path)
   if watch then
-    self._instance:use(path, self:_track_changes(dir, path, directory_id), path)
     local watcher = Watcher:new({
       mode = self._watcher_options.mode,
       interval = self._watcher_options.polling_interval,
@@ -571,9 +755,15 @@ function PreLiveServer:add_directory(dir, watch, dir_opts)
       debounce_ms = self._watcher_options.debounce_ms,
     })
     self._dirs[directory_id].watcher = watcher
-    watcher:watch(function(changed_file)
-      if self._markdown_service and changed_file then
-        self._markdown_service:invalidate(changed_file)
+    watcher:watch(function(changed_file, changed_files)
+      if self._markdown_service then
+        if type(changed_files) == "table" and #changed_files > 0 then
+          for i = 1, #changed_files do
+            self._markdown_service:invalidate(changed_files[i])
+          end
+        elseif changed_file then
+          self._markdown_service:invalidate(changed_file)
+        end
       end
       self:notify_update(dir)
     end)
@@ -600,9 +790,24 @@ function PreLiveServer:add_directory(dir, watch, dir_opts)
   -- 3. Per-directory security header overrides for static responses
   self._instance:use(path, self:_apply_dir_security(directory_id), path)
 
-  -- 4. Static file middleware (dynamically reads entry.serve_dir)
+  -- 4. Static file middleware (dynamically reads request-scoped entry.serve_dir & ETag salt)
   self._instance:use_static(path, get_serve_dir, self:_create_prewrite_static(directory_id), path, {
     follow_symlinks = self._security_options.follow_symlinks,
+    prewrite_html_only = true,
+    get_etag_salt = function(req, _, mime_type)
+      local entry = self._dirs[directory_id]
+      local rev = req._root_rev or (entry and entry.root_rev or 0)
+      if vim.startswith(mime_type, "text/html") then
+        local gen = entry and entry.generation or 0
+        local mode = entry and entry.reload_mode or "full"
+        local sel = entry and entry.morph_selector or "body"
+        return string.format("r%d-g%d-%s-%s", rev, gen, mode, md_parser.hash(sel))
+      end
+      if rev > 0 then
+        return string.format("r%d", rev)
+      end
+      return nil
+    end,
   })
 
   return self:_get_url(directory_id)
@@ -635,6 +840,7 @@ function PreLiveServer:set_root(key_dir, new_serve_dir, opts)
   local normalized_new = util.normalize_dir(real_new_dir)
   if entry.serve_dir ~= normalized_new then
     entry.serve_dir = normalized_new
+    entry.root_rev = (entry.root_rev or 0) + 1
     if entry.watcher and entry.watcher.clear then
       entry.watcher:clear()
     end
@@ -812,8 +1018,10 @@ end
 --- Push cursor-line sync event to all SSE subscribers of a directory.
 --- @param directory_id integer
 --- @param line integer
-function PreLiveServer:_broadcast_cursor(directory_id, line)
-  self:_broadcast_event(directory_id, "cursor", string.format('{"line":%d}', line))
+--- @param doc_path? string
+function PreLiveServer:_broadcast_cursor(directory_id, line, doc_path)
+  local payload = doc_path and { line = line, doc = doc_path } or { line = line }
+  self:_broadcast_event(directory_id, "cursor", payload)
 end
 
 function PreLiveServer:_send_keepalive()
@@ -888,7 +1096,7 @@ function PreLiveServer:_handle_events(req, res)
   end
 
   local err = res:start_sse()
-  if err then
+  if err or self._dirs[id] ~= entry or not self._instance then
     res:end_stream()
     return
   end
@@ -1006,8 +1214,9 @@ function PreLiveServer:_create_prewrite_static(id)
       util.escape_html(morph_selector)
     )
 
+    local lower_body = body:lower()
     for i = 1, #INJECT_POS_CANDIDATES do
-      local start = body:find(INJECT_POS_CANDIDATES[i], 1, true)
+      local start = lower_body:find(INJECT_POS_CANDIDATES[i], 1, true)
       if start then
         res.headers:set("Content-Length", tostring(#body + #inject_tag))
         return body:sub(1, start - 1) .. inject_tag .. body:sub(start)
@@ -1018,7 +1227,7 @@ function PreLiveServer:_create_prewrite_static(id)
   end
 end
 
---- Create middleware to track accessed files in the directory safely.
+--- Create middleware to snapshot active root per request and track accessed files safely.
 --- @param dir string
 --- @param path string
 --- @param directory_id integer
@@ -1031,6 +1240,12 @@ function PreLiveServer:_track_changes(dir, path, directory_id)
   }
   --- @async
   return function(req, res, donext)
+    local pre_entry = self._dirs[directory_id]
+    if pre_entry then
+      req._root_snapshot = pre_entry.serve_dir or dir
+      req._root_rev = pre_entry.root_rev or 0
+    end
+
     donext(req, res)
 
     local status_code = res:get_status()
@@ -1038,12 +1253,19 @@ function PreLiveServer:_track_changes(dir, path, directory_id)
       local entry = self._dirs[directory_id]
       if entry and entry.watcher then
         local active_dir = entry.serve_dir or dir
+        if req._root_snapshot and req._root_snapshot ~= active_dir then
+          return
+        end
         local file = req._resolved_file
         if not file and vim.startswith(req.path, path) then
           local rel = "/" .. req.path:sub(#path + 1)
           local candidate = util.normalize_dir(vim.fs.joinpath(active_dir, rel))
           if util.relative_path(candidate, active_dir, false) then
-            file = candidate
+            -- For 404 paths, only watch when parent directory exists (avoids unbounded nonexistent dir watches)
+            local parent_stat = vim.uv.fs_stat(vim.fs.dirname(candidate))
+            if parent_stat and parent_stat.type == "directory" then
+              file = candidate
+            end
           end
         end
         if file and util.relative_path(file, active_dir, false) then
@@ -1059,7 +1281,9 @@ function PreLiveServer:_get_serve_path(id)
 end
 
 function PreLiveServer:_get_url(id)
-  return string.format("http://%s:%d%s", self._host, self._instance:get_bound_port(), self:_get_serve_path(id))
+  local host = self._host:find(":", 1, true) and not self._host:match("^%[.*%]$") and ("[" .. self._host .. "]")
+    or self._host
+  return string.format("http://%s:%d%s", host, self._instance:get_bound_port(), self:_get_serve_path(id))
 end
 
 return PreLiveServer

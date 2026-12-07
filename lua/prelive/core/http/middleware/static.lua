@@ -54,9 +54,13 @@ end
 
 --- @alias prelive.http.middleware.static_prewrite fun(res:prelive.http.Response,filename:string,body:string):string
 
-local function make_etag(stat)
+local function make_etag(stat, salt)
+  local sec = stat.mtime and stat.mtime.sec or 0
   local nsec = stat.mtime and stat.mtime.nsec or 0
-  return string.format('W/"%x-%x-%x"', stat.size, stat.mtime.sec, nsec)
+  if salt and salt ~= "" then
+    return string.format('W/"%x-%x-%x-%s"', stat.size, sec, nsec, salt)
+  end
+  return string.format('W/"%x-%x-%x"', stat.size, sec, nsec)
 end
 
 local function etag_matches(if_none_match, etag)
@@ -74,20 +78,28 @@ local function etag_matches(if_none_match, etag)
 end
 
 --- Check whether file is not modified via ETag or RFC 9110 If-Modified-Since.
+--- When `allow_ims` is false (e.g. dynamic HTML injection or post-`set_root` swap),
+--- only `If-None-Match` can satisfy conditional validation.
 --- @param req prelive.http.Request
 --- @param stat uv.fs_stat.result
 --- @param etag string
+--- @param allow_ims boolean
 --- @return boolean
-local function is_file_not_modified(req, stat, etag)
+local function is_file_not_modified(req, stat, etag, allow_ims)
   local if_none_match = req.headers:get("If-None-Match")
   if if_none_match then
     return etag_matches(if_none_match, etag)
   end
 
+  if not allow_ims then
+    return false
+  end
+
   local if_modified_since = req.headers:get("If-Modified-Since")
   if if_modified_since then
     local ok, timestamp = pcall(date.from_rfc1123_GMT, if_modified_since)
-    if ok and type(timestamp) == "number" and stat.mtime.sec <= timestamp then
+    local sec = stat.mtime and stat.mtime.sec or 0
+    if ok and type(timestamp) == "number" and sec <= timestamp then
       return true
     end
   end
@@ -97,6 +109,14 @@ end
 --- @async
 local function fs_stat_async(thread, filepath)
   vim.uv.fs_stat(filepath, function(err, stat)
+    coroutine.resume(thread, stat, err)
+  end)
+  return coroutine.yield() --- @type uv.fs_stat.result?
+end
+
+--- @async
+local function fs_fstat_async(thread, fd)
+  vim.uv.fs_fstat(fd, function(err, stat)
     coroutine.resume(thread, stat, err)
   end)
   return coroutine.yield() --- @type uv.fs_stat.result?
@@ -136,7 +156,8 @@ local function read_file_async(thread, fd, size)
 end
 
 --- @async
-local function serve_static(path, real_root, prewrite, follow_symlinks, req, res)
+local function serve_static(path, real_root, prewrite, opts, req, res)
+  local follow_symlinks = opts.follow_symlinks == true
   if not vim.startswith(req.path, path) then
     res:write_header(status.FORBIDDEN)
     return
@@ -178,7 +199,7 @@ local function serve_static(path, real_root, prewrite, follow_symlinks, req, res
 
   if stat.type == "directory" then
     if not vim.endswith(req.path, "/") then
-      local loc = req.path .. "/" .. (req.query ~= "" and ("?" .. req.query) or "")
+      local loc = util.encode_url_path(req.path) .. "/" .. (req.query ~= "" and ("?" .. req.query) or "")
       res.headers:set("Location", loc)
       res:write_header(status.FOUND)
       return
@@ -192,7 +213,7 @@ local function serve_static(path, real_root, prewrite, follow_symlinks, req, res
         if not follow_symlinks then
           local real_idx = fs_realpath_async(thread, idx_path)
           if real_idx and util.relative_path(real_idx, real_root, true) then
-            index_file = real_idx
+            index_file = util.normalize_dir(real_idx)
             stat = idx_stat
             break
           end
@@ -226,50 +247,77 @@ local function serve_static(path, real_root, prewrite, follow_symlinks, req, res
     return
   end
 
-  req._resolved_file = file
-
-  local etag = make_etag(stat)
-  local last_modified = date.to_rfc1123_GMT(stat.mtime.sec)
-  res.headers:set("ETag", etag)
-  res.headers:set("Last-Modified", last_modified)
-  res.headers:set("Cache-Control", "no-cache")
-
-  if is_file_not_modified(req, stat, etag) then
-    res:write_header(status.NOT_MODIFIED)
-    return
-  end
-
-  local ext = util.get_extension(file)
-  local mime_type = mime.from_extension(ext, "text/plain")
-  res.headers:set("Content-Type", mime_type)
-
-  -- Skip disk read for HEAD requests when no prewrite mutation is needed
-  if req.method == "HEAD" and not prewrite then
-    res.headers:set("Content-Length", tostring(stat.size))
-    res:write_header(status.OK)
-    return
-  end
-
+  -- Open handle first, derive metadata via fstat(fd), and verify post-open containment
   vim.uv.fs_open(file, "r", 438, function(err, fd)
     coroutine.resume(thread, fd, err)
   end)
   local fd = coroutine.yield() --- @type integer?
   if type(fd) ~= "number" then
-    res:write_header(status.INTERNAL_SERVER_ERROR)
+    res:write_header(status.NOT_FOUND)
     return
   end
 
-  local data = read_file_async(thread, fd, stat.size)
+  local fstat = fs_fstat_async(thread, fd)
+  if not fstat or fstat.type ~= "file" then
+    vim.uv.fs_close(fd, function() end)
+    res:write_header(status.FORBIDDEN)
+    return
+  end
+
+  if not follow_symlinks then
+    local post_real = fs_realpath_async(thread, file)
+    local post_stat = post_real and fs_stat_async(thread, post_real) or nil
+    if
+      not post_real
+      or not util.relative_path(util.normalize_dir(post_real), real_root, true)
+      or (post_stat and fstat.ino and post_stat.ino and (post_stat.ino ~= fstat.ino or post_stat.dev ~= fstat.dev))
+    then
+      vim.uv.fs_close(fd, function() end)
+      res:write_header(status.FORBIDDEN)
+      return
+    end
+  end
+
+  req._resolved_file = file
+
+  local ext = util.get_extension(file)
+  local mime_type = mime.from_extension(ext, "text/plain")
+  local etag_salt = opts.get_etag_salt and opts.get_etag_salt(req, file, mime_type) or nil
+  local etag = make_etag(fstat, etag_salt)
+  local last_modified = date.to_rfc1123_GMT(fstat.mtime and fstat.mtime.sec or 0)
+  res.headers:set("ETag", etag)
+  res.headers:set("Last-Modified", last_modified)
+  res.headers:set("Cache-Control", "no-cache")
+
+  local allow_ims = etag_salt == nil or etag_salt == ""
+  if is_file_not_modified(req, fstat, etag, allow_ims) then
+    vim.uv.fs_close(fd, function() end)
+    res:write_header(status.NOT_MODIFIED)
+    return
+  end
+
+  res.headers:set("Content-Type", mime_type)
+
+  -- Skip disk read for HEAD requests when prewrite will not modify this content type
+  local skip_prewrite_head = not prewrite or (opts.prewrite_html_only and not vim.startswith(mime_type, "text/html"))
+  if req.method == "HEAD" and skip_prewrite_head then
+    vim.uv.fs_close(fd, function() end)
+    res.headers:set("Content-Length", tostring(fstat.size))
+    res:write_header(status.OK)
+    return
+  end
+
+  local data = read_file_async(thread, fd, fstat.size)
   vim.uv.fs_close(fd, function() end)
   if type(data) ~= "string" then
     res:write_header(status.INTERNAL_SERVER_ERROR)
     return
   end
 
-  res.headers:set("Content-Length", tostring(#data))
   if prewrite then
     data = prewrite(res, file, data)
   end
+  res.headers:set("Content-Length", tostring(#data))
 
   if req.method == "HEAD" then
     res:write_header(status.OK)
@@ -282,7 +330,7 @@ end
 --- @param path string
 --- @param rootdir string | fun(): string
 --- @param prewrite? prelive.http.middleware.static_prewrite
---- @param opts? { follow_symlinks?: boolean }
+--- @param opts? { follow_symlinks?: boolean, get_etag_salt?: fun(req: prelive.http.Request, file: string, mime_type: string): string?, prewrite_html_only?: boolean }
 --- @return prelive.http.MiddlewareHandler
 return function(path, rootdir, prewrite, opts)
   util.validate("path", path, "string", false)
@@ -291,11 +339,11 @@ return function(path, rootdir, prewrite, opts)
   end, false, "string or function")
   util.validate("prewrite", prewrite, "function", true, "prelive.http.middleware.static_prewrite")
 
+  local resolved_opts = opts or {}
   local static_real_root = type(rootdir) == "string"
       and util.normalize_dir(vim.uv.fs_realpath(vim.fs.normalize(rootdir)) or rootdir)
     or nil
   local cached_raw_root, cached_real_root
-  local follow_symlinks = opts and opts.follow_symlinks == true or false
 
   local function get_real_root()
     if static_real_root then
@@ -318,11 +366,11 @@ return function(path, rootdir, prewrite, opts)
       res.headers:set("Allow", "GET, HEAD")
       res:write_header(status.METHOD_NOT_ALLOWED)
     else
-      local real_root = get_real_root()
+      local real_root = req._root_snapshot or get_real_root()
       if not real_root then
         res:write_header(status.NOT_FOUND)
       else
-        serve_static(path, real_root, prewrite, follow_symlinks, req, res)
+        serve_static(path, real_root, prewrite, resolved_opts, req, res)
       end
     end
 
