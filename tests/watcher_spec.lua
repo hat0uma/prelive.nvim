@@ -81,4 +81,61 @@ describe("Watcher", function()
     assert.is_false(called)
     assert.are.same({}, watcher._watch_files)
   end)
+
+  it("should bound missing watched files and drop stale callbacks across clear()", function()
+    watcher = Watcher:new({ mode = "hybrid", max_files = 10, max_missing_files = 4, debounce_ms = 20 })
+    local called = false
+    watcher:watch(function()
+      called = true
+    end)
+
+    for i = 1, 12 do
+      watcher:add_watch_file(vim.fs.joinpath(tmp_dir, ("missing_%d.md"):format(i)))
+    end
+    vim.wait(80, function()
+      return false
+    end)
+
+    local count = 0
+    for _ in pairs(watcher._watch_files) do
+      count = count + 1
+    end
+    assert.is_true(count <= 5, "expected bounded missing files, got " .. tostring(count))
+
+    watcher:_enqueue_change(tmp_file)
+    watcher:clear()
+    vim.wait(80, function()
+      return false
+    end)
+    assert.is_false(called, "callbacks queued before clear() must not fire after clear()")
+  end)
+
+  it("should not drop deletion notifications when max_missing_files is reached", function()
+    local util = require("prelive.util")
+    local file2 = vim.fs.joinpath(tmp_dir, "target2.md")
+    vim.fn.writefile({ "second" }, file2)
+
+    watcher = Watcher:new({ mode = "poll", interval = 20, max_missing_files = 1, debounce_ms = 60 })
+    local deleted_seen = {}
+    watcher:add_watch_file(tmp_file)
+    watcher:add_watch_file(file2)
+    vim.wait(60, function()
+      return false
+    end)
+
+    watcher:watch(function(_, files)
+      for i = 1, #files do
+        deleted_seen[files[i]] = true
+      end
+    end)
+
+    -- Delete both files within the same debounce window so eviction runs before flush
+    vim.fn.delete(tmp_file)
+    vim.fn.delete(file2)
+    local norm1 = util.normalize_dir(tmp_file)
+    local norm2 = util.normalize_dir(file2)
+    assert.is_true(vim.wait(400, function()
+      return deleted_seen[norm1] == true and deleted_seen[norm2] == true
+    end, 10))
+  end)
 end)

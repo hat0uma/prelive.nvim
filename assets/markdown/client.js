@@ -8,6 +8,22 @@
   const themeBtn = document.getElementById("prelive-theme-toggle");
   if (!root || !container) return;
 
+  const config = {
+    eventsUrl: root.dataset.eventsUrl || "",
+    fragmentUrl: root.dataset.fragmentUrl || "",
+    syncScroll: root.dataset.syncScroll !== "false",
+    mermaidSrc: root.dataset.mermaidSrc || "",
+    docPath: root.dataset.docPath || "",
+  };
+
+  let lastEtag = root.dataset.etag || "";
+  let currentGen = (() => {
+    const m = config.eventsUrl.match(/[?&]gen=([^&]+)/);
+    return m ? decodeURIComponent(m[1]) : null;
+  })();
+  const reducedMotionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
+  const darkSchemeQuery = window.matchMedia("(prefers-color-scheme: dark)");
+
   // Theme switcher (Auto / Light / Dark) persisted in localStorage
   const THEME_STORAGE_KEY = "prelive-md-theme";
   const THEME_ORDER = ["auto", "light", "dark"];
@@ -41,22 +57,6 @@
 
   let currentTheme = readSavedTheme();
   applyTheme(currentTheme, false);
-  if (themeBtn) {
-    themeBtn.addEventListener("click", () => {
-      const idx = THEME_ORDER.indexOf(currentTheme);
-      currentTheme = THEME_ORDER[(idx + 1) % THEME_ORDER.length];
-      applyTheme(currentTheme, true);
-    });
-  }
-
-  const config = {
-    eventsUrl: root.dataset.eventsUrl || "",
-    fragmentUrl: root.dataset.fragmentUrl || "",
-    syncScroll: root.dataset.syncScroll !== "false",
-  };
-
-  let lastEtag = root.dataset.etag || "";
-  const reducedMotionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
 
   function setStatus(state, label) {
     if (!statusEl || !statusTextEl) return;
@@ -64,6 +64,199 @@
     statusTextEl.textContent = label;
   }
 
+  // ---------------------------------------------------------------------------
+  // Lazy Mermaid loader, WeakMap cache, and serialized renderer
+  // ---------------------------------------------------------------------------
+  const mermaidState = new WeakMap();
+  let mermaidSeq = 0;
+  let mermaidLoadPromise = null;
+  let isRenderingMermaid = false;
+  let pendingMermaidRender = false;
+  let lastInitializedTheme = null;
+
+  function isDarkThemeActive() {
+    const attr = document.documentElement.dataset.theme;
+    if (attr === "dark") return true;
+    if (attr === "light") return false;
+    return darkSchemeQuery.matches;
+  }
+
+  function ensureMermaidLoaded() {
+    if (typeof window.mermaid !== "undefined" && typeof window.mermaid.render === "function") {
+      return Promise.resolve(window.mermaid);
+    }
+    if (!config.mermaidSrc) {
+      return Promise.resolve(null);
+    }
+    if (mermaidLoadPromise) {
+      return mermaidLoadPromise;
+    }
+    mermaidLoadPromise = new Promise((resolve) => {
+      const script = document.createElement("script");
+      script.src = config.mermaidSrc;
+      script.async = true;
+      script.addEventListener("load", () => {
+        if (typeof window.mermaid !== "undefined" && typeof window.mermaid.render === "function") {
+          resolve(window.mermaid);
+        } else {
+          script.remove();
+          mermaidLoadPromise = null;
+          resolve(null);
+        }
+      });
+      script.addEventListener("error", () => {
+        script.remove();
+        mermaidLoadPromise = null;
+        resolve(null);
+      });
+      document.head.appendChild(script);
+    });
+    return mermaidLoadPromise;
+  }
+
+  function clearMermaidOutput(wrap) {
+    delete wrap.dataset.mermaidRendered;
+    mermaidState.delete(wrap);
+    const oldSvg = wrap.querySelector(".prelive-mermaid-svg");
+    if (oldSvg) oldSvg.remove();
+    const oldErr = wrap.querySelector(".prelive-mermaid-error");
+    if (oldErr) oldErr.remove();
+  }
+
+  function isMermaidRenderStale(wrap, pre, source, themeName) {
+    const latestTheme = isDarkThemeActive() ? "dark" : "default";
+    const latestSource = pre.isConnected ? (pre.textContent || "").trim() : "";
+    return !wrap.isConnected || !pre.isConnected || latestSource !== source || latestTheme !== themeName;
+  }
+
+  async function renderMermaidBlocks() {
+    if (!config.mermaidSrc) return;
+    const initialBlocks = container.querySelectorAll(".prelive-mermaid");
+    if (initialBlocks.length === 0) return;
+
+    if (isRenderingMermaid) {
+      pendingMermaidRender = true;
+      return;
+    }
+    isRenderingMermaid = true;
+    pendingMermaidRender = false;
+
+    try {
+      const wasLoaded = typeof window.mermaid !== "undefined" && typeof window.mermaid.render === "function";
+      const mermaidLib = wasLoaded ? window.mermaid : await ensureMermaidLoaded();
+      const currentBlocks = wasLoaded ? initialBlocks : container.querySelectorAll(".prelive-mermaid");
+      if (currentBlocks.length === 0) return;
+
+      if (!mermaidLib) {
+        for (let i = 0; i < currentBlocks.length; i++) {
+          const wrap = currentBlocks[i];
+          const pre = wrap.querySelector("pre.mermaid");
+          if (!pre) continue;
+          clearMermaidOutput(wrap);
+          const errBox = document.createElement("div");
+          errBox.className = "prelive-mermaid-error";
+          errBox.textContent = "Mermaid load error: failed to load Mermaid library.";
+          wrap.insertBefore(errBox, pre);
+        }
+        return;
+      }
+
+      const themeName = isDarkThemeActive() ? "dark" : "default";
+      if (lastInitializedTheme !== themeName) {
+        try {
+          mermaidLib.initialize({
+            startOnLoad: false,
+            securityLevel: "strict",
+            suppressErrorRendering: true,
+            theme: themeName,
+          });
+          lastInitializedTheme = themeName;
+        } catch (_err) {
+          return;
+        }
+      }
+
+      for (let i = 0; i < currentBlocks.length; i++) {
+        const wrap = currentBlocks[i];
+        const pre = wrap.querySelector("pre.mermaid");
+        if (!pre) continue;
+
+        const source = (pre.textContent || "").trim();
+        if (!source) {
+          clearMermaidOutput(wrap);
+          continue;
+        }
+
+        const renderKey = `${themeName}:${source}`;
+        const prevState = mermaidState.get(wrap);
+        if (prevState && prevState.key === renderKey && wrap.querySelector(".prelive-mermaid-svg")) {
+          wrap.dataset.mermaidRendered = "true";
+          continue;
+        }
+
+        const prevErr = wrap.querySelector(".prelive-mermaid-error");
+        if (prevErr) prevErr.remove();
+
+        try {
+          mermaidSeq += 1;
+          const id = `prelive-mermaid-${mermaidSeq}`;
+          const result = await mermaidLib.render(id, source);
+
+          // Discard stale async render if DOM or theme changed while awaiting
+          if (isMermaidRenderStale(wrap, pre, source, themeName)) {
+            pendingMermaidRender = true;
+            continue;
+          }
+
+          let svgBox = wrap.querySelector(".prelive-mermaid-svg");
+          if (!svgBox) {
+            svgBox = document.createElement("div");
+            svgBox.className = "prelive-mermaid-svg";
+            wrap.insertBefore(svgBox, pre);
+          }
+          svgBox.innerHTML = result.svg;
+          wrap.dataset.mermaidRendered = "true";
+          mermaidState.set(wrap, { key: renderKey });
+        } catch (err) {
+          if (isMermaidRenderStale(wrap, pre, source, themeName)) {
+            pendingMermaidRender = true;
+            continue;
+          }
+          clearMermaidOutput(wrap);
+          const errBox = document.createElement("div");
+          errBox.className = "prelive-mermaid-error";
+          errBox.textContent = `Mermaid syntax error: ${err && err.message ? err.message : String(err)}`;
+          wrap.insertBefore(errBox, pre);
+        }
+      }
+    } finally {
+      isRenderingMermaid = false;
+      if (pendingMermaidRender) {
+        renderMermaidBlocks();
+      }
+    }
+  }
+
+  if (themeBtn) {
+    themeBtn.addEventListener("click", () => {
+      const idx = THEME_ORDER.indexOf(currentTheme);
+      currentTheme = THEME_ORDER[(idx + 1) % THEME_ORDER.length];
+      applyTheme(currentTheme, true);
+      renderMermaidBlocks();
+    });
+  }
+
+  if (darkSchemeQuery && typeof darkSchemeQuery.addEventListener === "function") {
+    darkSchemeQuery.addEventListener("change", () => {
+      if (!document.documentElement.dataset.theme) {
+        renderMermaidBlocks();
+      }
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Scroll anchor capture & DOM morphing
+  // ---------------------------------------------------------------------------
   function captureScrollAnchor() {
     const scrollY = window.scrollY;
     if (scrollY <= 2) return { atTop: true, scrollY: 0, line: null, offsetTop: 0 };
@@ -93,9 +286,11 @@
   }
 
   function syncAttributes(oldEl, newEl) {
+    const isMermaidWrap = oldEl.classList.contains("prelive-mermaid") && newEl.classList.contains("prelive-mermaid");
     for (let i = oldEl.attributes.length - 1; i >= 0; i--) {
       const name = oldEl.attributes[i].name;
       if (name === "open" && oldEl.tagName === "DETAILS") continue;
+      if (name === "data-mermaid-rendered" && isMermaidWrap) continue;
       if (!newEl.hasAttribute(name)) oldEl.removeAttribute(name);
     }
     for (let i = 0; i < newEl.attributes.length; i++) {
@@ -115,6 +310,15 @@
       return;
     }
     if (oldNode.nodeType !== Node.ELEMENT_NODE) return;
+    // Do not reuse a Mermaid container when it changes into a non-Mermaid element,
+    // otherwise rendered SVG/error siblings and data-mermaid-rendered would remain.
+    const oldIsMermaid = oldNode.classList.contains("prelive-mermaid") || oldNode.hasAttribute("data-mermaid-rendered");
+    const newIsMermaid = newNode.classList.contains("prelive-mermaid");
+    if (oldIsMermaid && !newIsMermaid) {
+      mermaidState.delete(oldNode);
+      oldNode.replaceWith(newNode.cloneNode(true));
+      return;
+    }
     if (oldNode.isEqualNode(newNode)) return;
 
     const keepScroll = oldNode.tagName === "PRE" || oldNode.tagName === "TABLE";
@@ -126,7 +330,7 @@
 
   function morphChildren(oldParent, newParent) {
     const oldNodes = Array.from(oldParent.childNodes).filter(
-      (n) => !(n.nodeType === Node.ELEMENT_NODE && n.classList.contains("prelive-copy-btn"))
+      (n) => !(n.nodeType === Node.ELEMENT_NODE && (n.classList.contains("prelive-copy-btn") || n.classList.contains("prelive-mermaid-svg") || n.classList.contains("prelive-mermaid-error")))
     );
     const newNodes = Array.from(newParent.childNodes);
     const maxLen = Math.max(oldNodes.length, newNodes.length);
@@ -153,10 +357,17 @@
       const res = await fetch(config.fragmentUrl, { method: "GET", cache: "no-store", headers });
       if (res.status === 304) return;
       if (!res.ok) return;
-      const nextEtag = res.headers.get("ETag");
-      if (nextEtag) lastEtag = nextEtag;
+      const getHeader = (name) => (res.headers && typeof res.headers.get === "function" ? res.headers.get(name) : null);
+      const isFragment = getHeader("X-Prelive-Fragment") === "1";
+      const nextEtag = getHeader("ETag");
 
       const html = await res.text();
+      if (!isFragment || /^\s*<!doctype\s+html/i.test(html) || /^\s*<html[\s>]/i.test(html)) {
+        if (typeof location !== "undefined" && typeof location.reload === "function") {
+          location.reload();
+        }
+        return;
+      }
       const doc = new DOMParser().parseFromString(`<div id="__prelive_tmp__">${html}</div>`, "text/html");
       const nextRoot = doc.getElementById("__prelive_tmp__");
       if (!nextRoot) return;
@@ -166,7 +377,9 @@
         rafApplyId = 0;
         const anchor = captureScrollAnchor();
         morphChildren(container, nextRoot);
+        if (nextEtag) lastEtag = nextEtag;
         enhanceCodeBlocks();
+        renderMermaidBlocks();
         restoreScrollAnchor(anchor);
       });
     } catch (_err) {
@@ -177,6 +390,9 @@
     }
   }
 
+  // ---------------------------------------------------------------------------
+  // Cursor-line scroll sync
+  // ---------------------------------------------------------------------------
   let pendingCursorLine = null;
   let cursorRafId = 0;
   let lastActiveEl = null;
@@ -236,6 +452,9 @@
     });
   }
 
+  // ---------------------------------------------------------------------------
+  // SSE connection with exponential backoff + jitter
+  // ---------------------------------------------------------------------------
   const BACKOFF_BASE_MS = 500;
   const BACKOFF_MAX_MS = 15000;
   let eventSource = null;
@@ -256,10 +475,20 @@
     retryTimerId = setTimeout(() => { retryTimerId = 0; connect(); }, delay);
   }
 
+  function buildEventsUrl() {
+    if (!config.eventsUrl) return "";
+    if (currentGen === null) return config.eventsUrl;
+    if (/[?&]gen=/.test(config.eventsUrl)) {
+      return config.eventsUrl.replace(/([?&]gen=)[^&]*/, `$1${encodeURIComponent(currentGen)}`);
+    }
+    const sep = config.eventsUrl.includes("?") ? "&" : "?";
+    return `${config.eventsUrl}${sep}gen=${encodeURIComponent(currentGen)}`;
+  }
+
   function connect() {
-    if (shutdown || !config.eventsUrl) return;
+    if (shutdown || !config.eventsUrl || document.hidden) return;
     closeEventSource();
-    const es = new EventSource(config.eventsUrl);
+    const es = new EventSource(buildEventsUrl());
     eventSource = es;
 
     es.addEventListener("open", () => {
@@ -269,13 +498,18 @@
       if (wasReconnect) fetchAndPatch();
     });
 
-    es.addEventListener("reload", () => {
+    es.addEventListener("reload", (ev) => {
+      const nextGen = (ev && (ev.lastEventId || ev.data)) || "";
+      if (nextGen) currentGen = String(nextGen);
       fetchAndPatch();
     });
 
     es.addEventListener("cursor", (ev) => {
       try {
         const payload = JSON.parse(ev.data || "{}");
+        if (typeof payload.doc === "string" && payload.doc && config.docPath && payload.doc !== config.docPath) {
+          return;
+        }
         if (typeof payload.line === "number") scheduleCursorSync(payload.line);
       } catch (_err) {}
     });
@@ -288,19 +522,34 @@
 
     es.addEventListener("error", () => {
       closeEventSource();
-      scheduleReconnect();
+      if (!document.hidden) scheduleReconnect();
     });
   }
 
   window.addEventListener("pagehide", closeEventSource);
-  document.addEventListener("visibilitychange", () => {
-    if (!document.hidden && !eventSource && !shutdown) {
+  window.addEventListener("pageshow", (ev) => {
+    if (ev && ev.persisted && !shutdown) {
       if (retryTimerId) { clearTimeout(retryTimerId); retryTimerId = 0; }
       retryAttempt = 0;
       connect();
+      fetchAndPatch();
+    }
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      if (retryTimerId) { clearTimeout(retryTimerId); retryTimerId = 0; }
+      closeEventSource();
+    } else if (!eventSource && !shutdown) {
+      if (retryTimerId) { clearTimeout(retryTimerId); retryTimerId = 0; }
+      retryAttempt = 0;
+      connect();
+      fetchAndPatch();
     }
   });
 
+  // ---------------------------------------------------------------------------
+  // Code block hover copy button
+  // ---------------------------------------------------------------------------
   async function copyText(text) {
     if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
       await navigator.clipboard.writeText(text);
@@ -321,7 +570,7 @@
     const blocks = container.querySelectorAll("pre");
     for (let i = 0; i < blocks.length; i++) {
       const pre = blocks[i];
-      if (pre.querySelector(".prelive-copy-btn")) continue;
+      if (pre.classList.contains("mermaid") || pre.querySelector(".prelive-copy-btn")) continue;
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "prelive-copy-btn";
@@ -353,6 +602,7 @@
   }
 
   enhanceCodeBlocks();
+  renderMermaidBlocks();
   setStatus("reconnecting", "Connecting");
   connect();
 })();

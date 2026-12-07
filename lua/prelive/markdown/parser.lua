@@ -1,9 +1,12 @@
+local util = require("prelive.util")
+
 --- Pure-Lua GFM Markdown parser & HTML renderer for prelive.nvim.
 --- Zero external dependencies, XSS-safe defaults, linear-time memoized inline scanning,
 --- `data-source-line` attributes for scroll sync, and optional LRU caching.
 --- @class prelive.markdown.ParserModule
 local M = {}
 
+local escape_html = util.escape_html
 local s_byte = string.byte
 local s_find = string.find
 local s_gsub = string.gsub
@@ -21,6 +24,7 @@ local has_bit, bit = pcall(require, "bit")
 --- @field allow_data_images? boolean Allow `data:image/(png|jpeg|jpg|gif|webp|avif);base64,...` in `<img>` (default: false).
 --- @field max_nesting_depth? integer Maximum recursion depth (default: 32).
 --- @field highlight_code? fun(code: string, lang: string): string? Optional syntax highlighter returning safe HTML.
+--- @field mermaid? boolean Render ```mermaid blocks as Mermaid containers (default: true).
 
 M.DEFAULT_OPTIONS = {
   allow_html = false,
@@ -28,14 +32,7 @@ M.DEFAULT_OPTIONS = {
   heading_ids = true,
   allow_data_images = false,
   max_nesting_depth = 32,
-}
-
-local HTML_ESCAPE_MAP = {
-  ["&"] = "&amp;",
-  ["<"] = "&lt;",
-  [">"] = "&gt;",
-  ['"'] = "&quot;",
-  ["'"] = "&#39;",
+  mermaid = true,
 }
 
 local SAFE_LINK_SCHEMES = {
@@ -89,13 +86,6 @@ local ESCAPABLE_PUNCT = {
   [126] = true,
 }
 
-local function escape_html(str)
-  if not s_find(str, "[&<>\"']") then
-    return str
-  end
-  return (s_gsub(str, "[&<>\"']", HTML_ESCAPE_MAP))
-end
-
 local function normalize_options(opts)
   local d = M.DEFAULT_OPTIONS
   if not opts then
@@ -108,6 +98,7 @@ local function normalize_options(opts)
     allow_data_images = opts.allow_data_images == true,
     max_nesting_depth = opts.max_nesting_depth or d.max_nesting_depth,
     highlight_code = opts.highlight_code,
+    mermaid = opts.mermaid ~= false,
   }
 end
 
@@ -996,246 +987,265 @@ local function parse_blocks(lines, line_offset, opts, state, depth)
     -- 1. Blank lines
     if is_blank(line) then
       i = i + 1
-
-    -- 2. Fenced code block
-    elseif match_fence_open(line) then
-      local fence_char, fence_len, info, indent = match_fence_open(line)
-      local lang = sanitize_code_lang(info)
-      local code_lines = {}
-      local cn = 0
-      i = i + 1
-      while i <= total do
-        if is_fence_close(lines[i], fence_char, fence_len) then
-          i = i + 1
-          break
-        end
-        local cl = lines[i]
-        if indent > 0 then
-          local sp = s_match(cl, "^( *)")
-          local strip = math.min(indent, #sp)
-          if strip > 0 then
-            cl = s_sub(cl, strip + 1)
-          end
-        end
-        cn = cn + 1
-        code_lines[cn] = cl
-        i = i + 1
-      end
-      emit("<pre" .. line_attr(src_line, opts) .. ">")
-      if lang then
-        emit('<code class="language-' .. lang .. '">')
-      else
-        emit("<code>")
-      end
-      if cn > 0 then
-        local raw_code = t_concat(code_lines, "\n")
-        local highlighted = nil
-        if lang and opts.highlight_code then
-          local ok_hl, hl_res = pcall(opts.highlight_code, raw_code, lang)
-          if ok_hl and type(hl_res) == "string" then
-            highlighted = hl_res
-          end
-        end
-        emit((highlighted or escape_html(raw_code)) .. "\n")
-      end
-      emit("</code></pre>\n")
-
-    -- 3. ATX Heading
-    elseif match_heading(line) then
-      local level, text = match_heading(line)
-      local id_attr = ""
-      local slug = ""
-      if opts.heading_ids then
-        slug = make_unique_slug(text, state.slug_counts)
-        id_attr = ' id="' .. escape_html(slug) .. '"'
-      end
-      state.headings[#state.headings + 1] = {
-        level = level,
-        text = text,
-        id = slug,
-        line = src_line,
-      }
-      emit("<h" .. level .. id_attr .. line_attr(src_line, opts) .. ">")
-      emit(render_inline(text, opts, 0))
-      emit("</h" .. level .. ">\n")
-      i = i + 1
-
-    -- 4. Horizontal rule
-    elseif is_hr(line) then
-      emit("<hr" .. line_attr(src_line, opts) .. " />\n")
-      i = i + 1
-
-    -- 5. Blockquote (nested)
-    elseif s_match(line, "^ ? ? ?>") then
-      local bq_lines = {}
-      local bn = 0
-      while i <= total do
-        local stripped = s_match(lines[i], "^ ? ? ?> ?(.*)$")
-        if stripped then
-          bn = bn + 1
-          bq_lines[bn] = stripped
-          i = i + 1
-        else
-          break
-        end
-      end
-      emit("<blockquote" .. line_attr(src_line, opts) .. ">\n")
-      if depth < opts.max_nesting_depth then
-        emit(parse_blocks(bq_lines, src_line - 1, opts, state, depth + 1))
-      else
-        emit("<p>" .. escape_html(t_concat(bq_lines, "\n")) .. "</p>\n")
-      end
-      emit("</blockquote>\n")
-
-    -- 6. GFM Table
-    elseif i < total and s_find(line, "|", 1, true) and parse_table_separator(lines[i + 1]) then
-      local header_cells = split_table_row(line)
-      local aligns = parse_table_separator(lines[i + 1])
-      if #header_cells == #aligns then
-        emit("<table" .. line_attr(src_line, opts) .. ">\n<thead>\n<tr>\n")
-        for c = 1, #header_cells do
-          local al = aligns[c]
-          local attr = (al and al ~= "") and (' align="' .. al .. '"') or ""
-          emit("<th" .. attr .. ">" .. render_inline(header_cells[c], opts, 0) .. "</th>\n")
-        end
-        emit("</tr>\n</thead>\n<tbody>\n")
-        i = i + 2
-        while i <= total and not is_blank(lines[i]) and s_find(lines[i], "|", 1, true) do
-          local row_cells = split_table_row(lines[i])
-          emit("<tr" .. line_attr(line_offset + i, opts) .. ">\n")
-          for c = 1, #aligns do
-            local al = aligns[c]
-            local attr = (al and al ~= "") and (' align="' .. al .. '"') or ""
-            emit("<td" .. attr .. ">" .. render_inline(row_cells[c] or "", opts, 0) .. "</td>\n")
-          end
-          emit("</tr>\n")
-          i = i + 1
-        end
-        emit("</tbody>\n</table>\n")
-      else
-        -- Fall through to paragraph
-        emit("<p" .. line_attr(src_line, opts) .. ">" .. render_inline(line, opts, 0) .. "</p>\n")
-        i = i + 1
-      end
-
-    -- 7. Ordered / Unordered / Task List (nested)
-    elseif match_list_item(line) then
-      local base_indent, list_tag, _, start_num = match_list_item(line)
-      local open_tag
-      if list_tag == "ol" and start_num and start_num ~= 1 then
-        open_tag = '<ol start="' .. start_num .. '"' .. line_attr(src_line, opts) .. ">\n"
-      else
-        open_tag = "<" .. list_tag .. line_attr(src_line, opts) .. ">\n"
-      end
-      emit(open_tag)
-
-      while i <= total do
-        local ind, tag, _, _, rest, content_col = match_list_item(lines[i])
-        if not ind or tag ~= list_tag or ind > base_indent + 1 or ind < base_indent then
-          break
-        end
-
-        local item_line = line_offset + i
-        local item_lines = { rest }
-        local in_n = 1
-        i = i + 1
-
-        while i <= total do
-          local nl = lines[i]
-          if is_blank(nl) then
-            -- Check if next non-blank line continues this list item (indented)
-            local look = i + 1
-            while look <= total and is_blank(lines[look]) do
-              look = look + 1
-            end
-            if look <= total then
-              local next_sp = #(s_match(lines[look], "^( *)") or "")
-              if next_sp >= content_col then
-                in_n = in_n + 1
-                item_lines[in_n] = ""
-                i = i + 1
-              else
-                break
-              end
-            else
-              break
-            end
-          else
-            local sp = #(s_match(nl, "^( *)") or "")
-            if sp >= content_col or (sp > base_indent and match_list_item(nl)) then
-              local strip = math.min(sp, content_col)
-              in_n = in_n + 1
-              item_lines[in_n] = s_sub(nl, strip + 1)
-              i = i + 1
-            elseif match_list_item(nl) or is_block_start(lines, i) then
-              break
-            else
-              in_n = in_n + 1
-              item_lines[in_n] = s_match(nl, "^%s*(.*)$") or nl
-              i = i + 1
-            end
-          end
-        end
-
-        -- GFM task list item check: [ ] or [x]/[X]
-        local task_mark, task_rest = s_match(item_lines[1], "^%[([ xX])%][ \t]+(.*)$")
-        if task_mark then
-          item_lines[1] = task_rest
-          local checked = (task_mark == "x" or task_mark == "X") and ' checked=""' or ""
-          local checkbox = '<input type="checkbox" class="task-list-item-checkbox" disabled=""' .. checked .. " /> "
-          emit('<li class="task-list-item"' .. line_attr(item_line, opts) .. ">")
-          if in_n == 1 then
-            emit(checkbox .. render_inline(item_lines[1], opts, 0))
-          else
-            local head = item_lines[1]
-            local sub_lines = {}
-            for k = 2, in_n do
-              sub_lines[k - 1] = item_lines[k]
-            end
-            emit(checkbox .. render_inline(head, opts, 0) .. "\n")
-            if depth < opts.max_nesting_depth then
-              emit(parse_blocks(sub_lines, item_line, opts, state, depth + 1))
-            end
-          end
-          emit("</li>\n")
-        else
-          emit("<li" .. line_attr(item_line, opts) .. ">")
-          if in_n == 1 then
-            emit(render_inline(item_lines[1], opts, 0))
-          elseif depth < opts.max_nesting_depth then
-            -- If second line starts a sub-list or block, render first line inline then recurse
-            if is_block_start(item_lines, 2) then
-              emit(render_inline(item_lines[1], opts, 0) .. "\n")
-              local sub_lines = {}
-              for k = 2, in_n do
-                sub_lines[k - 1] = item_lines[k]
-              end
-              emit(parse_blocks(sub_lines, item_line, opts, state, depth + 1))
-            else
-              emit(render_inline(t_concat(item_lines, "\n"), opts, 0))
-            end
-          else
-            emit(escape_html(t_concat(item_lines, "\n")))
-          end
-          emit("</li>\n")
-        end
-      end
-
-      emit("</" .. list_tag .. ">\n")
-
-    -- 8. Paragraph
     else
-      local para_lines = { line }
-      local pn = 1
-      i = i + 1
-      while i <= total and not is_block_start(lines, i) do
-        pn = pn + 1
-        para_lines[pn] = lines[i]
-        i = i + 1
+      local fence_char, fence_len, info, indent = match_fence_open(line)
+      local heading_level, heading_text = nil, nil
+      if not fence_char then
+        heading_level, heading_text = match_heading(line)
       end
-      emit("<p" .. line_attr(src_line, opts) .. ">")
-      emit(render_inline(t_concat(para_lines, "\n"), opts, 0))
-      emit("</p>\n")
+
+      -- 2. Fenced code block
+      if fence_char then
+        local lang = sanitize_code_lang(info)
+        local code_lines = {}
+        local cn = 0
+        i = i + 1
+        while i <= total do
+          if is_fence_close(lines[i], fence_char, fence_len) then
+            i = i + 1
+            break
+          end
+          local cl = lines[i]
+          if indent > 0 then
+            local sp = s_match(cl, "^( *)")
+            local strip = math.min(indent, #sp)
+            if strip > 0 then
+              cl = s_sub(cl, strip + 1)
+            end
+          end
+          cn = cn + 1
+          code_lines[cn] = cl
+          i = i + 1
+        end
+        if lang == "mermaid" and opts.mermaid then
+          local raw_code = cn > 0 and t_concat(code_lines, "\n") or ""
+          emit('<div class="prelive-mermaid"' .. line_attr(src_line, opts) .. '><pre class="mermaid">')
+          emit(escape_html(raw_code))
+          emit("</pre></div>\n")
+        else
+          emit("<pre" .. line_attr(src_line, opts) .. ">")
+          if lang then
+            emit('<code class="language-' .. lang .. '">')
+          else
+            emit("<code>")
+          end
+          if cn > 0 then
+            local raw_code = t_concat(code_lines, "\n")
+            local highlighted = nil
+            if lang and opts.highlight_code then
+              local ok_hl, hl_res = pcall(opts.highlight_code, raw_code, lang)
+              if ok_hl and type(hl_res) == "string" then
+                highlighted = hl_res
+              end
+            end
+            emit((highlighted or escape_html(raw_code)) .. "\n")
+          end
+          emit("</code></pre>\n")
+        end
+
+      -- 3. ATX Heading
+      elseif heading_level then
+        local id_attr = ""
+        local slug = ""
+        if opts.heading_ids then
+          slug = make_unique_slug(heading_text, state.slug_counts)
+          id_attr = ' id="' .. escape_html(slug) .. '"'
+        end
+        state.headings[#state.headings + 1] = {
+          level = heading_level,
+          text = heading_text,
+          id = slug,
+          line = src_line,
+        }
+        emit("<h" .. heading_level .. id_attr .. line_attr(src_line, opts) .. ">")
+        emit(render_inline(heading_text, opts, 0))
+        emit("</h" .. heading_level .. ">\n")
+        i = i + 1
+
+      -- 4. Horizontal rule
+      elseif is_hr(line) then
+        emit("<hr" .. line_attr(src_line, opts) .. " />\n")
+        i = i + 1
+
+      -- 5. Blockquote (nested)
+      elseif s_match(line, "^ ? ? ?>") then
+        local bq_lines = {}
+        local bn = 0
+        while i <= total do
+          local stripped = s_match(lines[i], "^ ? ? ?> ?(.*)$")
+          if stripped then
+            bn = bn + 1
+            bq_lines[bn] = stripped
+            i = i + 1
+          else
+            break
+          end
+        end
+        emit("<blockquote" .. line_attr(src_line, opts) .. ">\n")
+        if depth < opts.max_nesting_depth then
+          emit(parse_blocks(bq_lines, src_line - 1, opts, state, depth + 1))
+        else
+          emit("<p>" .. escape_html(t_concat(bq_lines, "\n")) .. "</p>\n")
+        end
+        emit("</blockquote>\n")
+      else
+        local aligns = (i < total and s_find(line, "|", 1, true)) and parse_table_separator(lines[i + 1]) or nil
+        local base_indent, list_tag, _, start_num = nil, nil, nil, nil
+        if not aligns then
+          base_indent, list_tag, _, start_num = match_list_item(line)
+        end
+
+        -- 6. GFM Table
+        if aligns then
+          local header_cells = split_table_row(line)
+          if #header_cells == #aligns then
+            emit("<table" .. line_attr(src_line, opts) .. ">\n<thead>\n<tr>\n")
+            for c = 1, #header_cells do
+              local al = aligns[c]
+              local attr = (al and al ~= "") and (' align="' .. al .. '"') or ""
+              emit("<th" .. attr .. ">" .. render_inline(header_cells[c], opts, 0) .. "</th>\n")
+            end
+            emit("</tr>\n</thead>\n<tbody>\n")
+            i = i + 2
+            while i <= total and not is_blank(lines[i]) and s_find(lines[i], "|", 1, true) do
+              local row_cells = split_table_row(lines[i])
+              emit("<tr" .. line_attr(line_offset + i, opts) .. ">\n")
+              for c = 1, #aligns do
+                local al = aligns[c]
+                local attr = (al and al ~= "") and (' align="' .. al .. '"') or ""
+                emit("<td" .. attr .. ">" .. render_inline(row_cells[c] or "", opts, 0) .. "</td>\n")
+              end
+              emit("</tr>\n")
+              i = i + 1
+            end
+            emit("</tbody>\n</table>\n")
+          else
+            -- Fall through to paragraph
+            emit("<p" .. line_attr(src_line, opts) .. ">" .. render_inline(line, opts, 0) .. "</p>\n")
+            i = i + 1
+          end
+
+        -- 7. Ordered / Unordered / Task List (nested)
+        elseif base_indent then
+          local open_tag
+          if list_tag == "ol" and start_num and start_num ~= 1 then
+            open_tag = '<ol start="' .. start_num .. '"' .. line_attr(src_line, opts) .. ">\n"
+          else
+            open_tag = "<" .. list_tag .. line_attr(src_line, opts) .. ">\n"
+          end
+          emit(open_tag)
+
+          while i <= total do
+            local ind, tag, _, _, rest, content_col = match_list_item(lines[i])
+            if not ind or tag ~= list_tag or ind > base_indent + 1 or ind < base_indent then
+              break
+            end
+
+            local item_line = line_offset + i
+            local item_lines = { rest }
+            local in_n = 1
+            i = i + 1
+
+            while i <= total do
+              local nl = lines[i]
+              if is_blank(nl) then
+                -- Scan the entire blank-line run once to avoid O(n^2) re-scanning
+                local look = i + 1
+                while look <= total and is_blank(lines[look]) do
+                  look = look + 1
+                end
+                if look <= total then
+                  local next_sp = #(s_match(lines[look], "^( *)") or "")
+                  if next_sp >= content_col then
+                    for _ = i, look - 1 do
+                      in_n = in_n + 1
+                      item_lines[in_n] = ""
+                    end
+                    i = look
+                  else
+                    break
+                  end
+                else
+                  break
+                end
+              else
+                local sp = #(s_match(nl, "^( *)") or "")
+                if sp >= content_col or (sp > base_indent and match_list_item(nl)) then
+                  local strip = math.min(sp, content_col)
+                  in_n = in_n + 1
+                  item_lines[in_n] = s_sub(nl, strip + 1)
+                  i = i + 1
+                elseif match_list_item(nl) or is_block_start(lines, i) then
+                  break
+                else
+                  in_n = in_n + 1
+                  item_lines[in_n] = s_match(nl, "^%s*(.*)$") or nl
+                  i = i + 1
+                end
+              end
+            end
+
+            -- GFM task list item check: [ ] or [x]/[X]
+            local task_mark, task_rest = s_match(item_lines[1], "^%[([ xX])%][ \t]+(.*)$")
+            if task_mark then
+              item_lines[1] = task_rest
+              local checked = (task_mark == "x" or task_mark == "X") and ' checked=""' or ""
+              local checkbox = '<input type="checkbox" class="task-list-item-checkbox" disabled=""' .. checked .. " /> "
+              emit('<li class="task-list-item"' .. line_attr(item_line, opts) .. ">")
+              if in_n == 1 then
+                emit(checkbox .. render_inline(item_lines[1], opts, 0))
+              else
+                local head = item_lines[1]
+                local sub_lines = {}
+                for k = 2, in_n do
+                  sub_lines[k - 1] = item_lines[k]
+                end
+                emit(checkbox .. render_inline(head, opts, 0) .. "\n")
+                if depth < opts.max_nesting_depth then
+                  emit(parse_blocks(sub_lines, item_line, opts, state, depth + 1))
+                end
+              end
+              emit("</li>\n")
+            else
+              emit("<li" .. line_attr(item_line, opts) .. ">")
+              if in_n == 1 then
+                emit(render_inline(item_lines[1], opts, 0))
+              elseif depth < opts.max_nesting_depth then
+                -- If second line starts a sub-list or block, render first line inline then recurse
+                if is_block_start(item_lines, 2) then
+                  emit(render_inline(item_lines[1], opts, 0) .. "\n")
+                  local sub_lines = {}
+                  for k = 2, in_n do
+                    sub_lines[k - 1] = item_lines[k]
+                  end
+                  emit(parse_blocks(sub_lines, item_line, opts, state, depth + 1))
+                else
+                  emit(render_inline(t_concat(item_lines, "\n"), opts, 0))
+                end
+              else
+                emit(escape_html(t_concat(item_lines, "\n")))
+              end
+              emit("</li>\n")
+            end
+          end
+
+          emit("</" .. list_tag .. ">\n")
+
+        -- 8. Paragraph
+        else
+          local para_lines = { line }
+          local pn = 1
+          i = i + 1
+          while i <= total and not is_block_start(lines, i) do
+            pn = pn + 1
+            para_lines[pn] = lines[i]
+            i = i + 1
+          end
+          emit("<p" .. line_attr(src_line, opts) .. ">")
+          emit(render_inline(t_concat(para_lines, "\n"), opts, 0))
+          emit("</p>\n")
+        end
+      end
     end
   end
 
@@ -1271,7 +1281,15 @@ function M.render(text, opts)
   return M.parse(text, opts).html
 end
 
---- Fast FNV-1a 32-bit hash for cache keys (pure Lua / LuaJIT bit).
+local function mul32(a, b)
+  local a_lo = a % 65536
+  local a_hi = (a - a_lo) / 65536
+  local b_lo = b % 65536
+  local b_hi = (b - b_lo) / 65536
+  return ((a_lo * b_lo) + ((a_lo * b_hi + a_hi * b_lo) % 65536) * 65536) % 0x100000000
+end
+
+--- Fast 64-bit split hash for cache keys (pure Lua / LuaJIT bit, 32-bit exact multiply).
 --- @param str string
 --- @return string
 function M.hash(str)
@@ -1279,10 +1297,10 @@ function M.hash(str)
   if has_bit then
     for i = 1, #str do
       local b = s_byte(str, i)
-      h1 = bit.bxor(h1, b)
-      h1 = (h1 * 0x01000193) % 0x100000000
-      h2 = bit.bxor(h2, b + i)
-      h2 = (h2 * 0x85ebca6b) % 0x100000000
+      h1 = bit.bxor(h1, b) % 0x100000000
+      h1 = mul32(h1, 0x01000193)
+      h2 = bit.bxor(h2, b + i) % 0x100000000
+      h2 = mul32(h2, 0x85ebca6b)
     end
   else
     for i = 1, #str do

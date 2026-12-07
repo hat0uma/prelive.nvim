@@ -103,6 +103,18 @@ M.defaults = {
     --- Enable offline Tree-sitter syntax highlighting for fenced code blocks.
     --- @type boolean
     highlight = true,
+
+    --- Mermaid diagram preview settings for ```mermaid fenced code blocks.
+    mermaid = {
+      --- Enable Mermaid diagram rendering.
+      --- @type boolean
+      enabled = true,
+
+      --- Optional override URL or local file path to `mermaid.min.js`.
+      --- When nil (default), serves the bundled offline Mermaid v11.17.2 from `/__prelive/mermaid.min.js`.
+      --- @type string?
+      src = nil,
+    },
   },
 
   --- @class prelive.Config.Security

@@ -3,6 +3,7 @@ local M = {}
 
 M._is_windows = vim.uv.os_uname().sysname:find("Windows") ~= nil
 local IS_NVIM_0_11 = vim.fn.has("nvim-0.11") == 1
+M.DEFAULT_MARKDOWN_EXTENSIONS = { "md", "markdown", "mkd" }
 
 local HTML_ESCAPE_MAP = {
   ["&"] = "&amp;",
@@ -159,6 +160,22 @@ function M.get_extension(path)
   return ext and ext:lower() or ""
 end
 
+--- Safely stop and close one or more libuv handles (timers, fs_event, TCP, etc.).
+--- @vararg uv.uv_handle_t?
+function M.safe_close(...)
+  for i = 1, select("#", ...) do
+    local handle = select(i, ...)
+    if handle and not handle:is_closing() then
+      pcall(function()
+        if handle.stop then
+          handle:stop()
+        end
+      end)
+      handle:close()
+    end
+  end
+end
+
 --- Check whether `path` matches any configured Markdown extensions.
 --- @param path string
 --- @param extensions? string[]
@@ -168,7 +185,7 @@ function M.is_markdown_file(path, extensions)
   if ext == "" then
     return false
   end
-  local exts = extensions or { "md", "markdown", "mkd" }
+  local exts = extensions or M.DEFAULT_MARKDOWN_EXTENSIONS
   for i = 1, #exts do
     if ext == exts[i]:lower():gsub("^%.", "") then
       return true

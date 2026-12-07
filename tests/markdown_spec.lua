@@ -81,4 +81,28 @@ describe("markdown parser", function()
     assert.is_truthy(#html > 0)
     assert.is_true(elapsed_ms < 500, "took too long: " .. tostring(elapsed_ms) .. "ms")
   end)
+
+  it("should scan blank lines inside lists in linear time", function()
+    local md = "- item\n" .. string.rep("\n", 3000) .. "  continued\n"
+    local t0 = vim.uv.hrtime()
+    local html = parser.render(md)
+    local elapsed_ms = (vim.uv.hrtime() - t0) / 1e6
+    assert.is_truthy(html:find("continued", 1, true))
+    assert.is_true(elapsed_ms < 250, "list blank-line scan took too long: " .. tostring(elapsed_ms) .. "ms")
+  end)
+
+  it("should produce well-distributed 64-bit hashes without low-bit loss", function()
+    local tails = {}
+    local unique_tails = 0
+    for i = 1, 200 do
+      local h = parser.hash("sample-input-" .. tostring(i))
+      assert.are_equal(16, #h)
+      local tail = h:sub(14, 16)
+      if not tails[tail] then
+        tails[tail] = true
+        unique_tails = unique_tails + 1
+      end
+    end
+    assert.is_true(unique_tails > 150, "expected well-distributed low bits, got " .. tostring(unique_tails))
+  end)
 end)

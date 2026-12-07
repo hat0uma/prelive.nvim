@@ -194,8 +194,12 @@ local function read_chunked_body(reader, opts)
       return nil, nil, err_msg
     end
 
-    -- Bound CRLF read after chunk body
-    if (reader:readline_async(2)) ~= "" then
+    -- Enforce exact CRLF delimiter after chunk body (prevents LF-only framing ambiguity)
+    local crlf, crlf_err = reader:read_async(2)
+    if not crlf then
+      return nil, nil, crlf_err
+    end
+    if crlf ~= "\r\n" then
       return nil, status.BAD_REQUEST, "Chunk size is wrong."
     end
     body[#body + 1] = chunk_body
@@ -254,10 +258,16 @@ end
 local function read_body(reader, headers, method, opts)
   local content_length = headers:get("Content-Length")
   local transfer_encoding = headers:get("Transfer-Encoding")
-  content_length = content_length ~= "" and content_length or nil
 
-  if content_length and transfer_encoding then
+  if content_length ~= nil and transfer_encoding then
     return nil, status.BAD_REQUEST, "Both 'Content-Length' and 'Transfer-Encoding' are specified."
+  end
+
+  if content_length == "" then
+    if method ~= "GET" and method ~= "HEAD" then
+      return nil, status.LENGTH_REQUIRED, "Content-Length or Transfer-Encoding required."
+    end
+    return nil, status.BAD_REQUEST, "Invalid Content-Length."
   end
 
   if (not content_length and not transfer_encoding) and (method ~= "GET" and method ~= "HEAD") then
