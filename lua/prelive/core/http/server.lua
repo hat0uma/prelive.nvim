@@ -357,7 +357,7 @@ end
 
 --- Add a static file middleware.
 --- @param path string
---- @param rootdir string
+--- @param rootdir string | fun(): string
 --- @param prewrite? prelive.http.middleware.static_prewrite
 --- @param name? string
 --- @param opts? { follow_symlinks?: boolean }
@@ -368,7 +368,7 @@ end
 
 --- Add a markdown preview middleware.
 --- @param path string
---- @param rootdir string
+--- @param rootdir string | fun(): string
 --- @param opts prelive.http.middleware.MarkdownOpts
 --- @param name? string
 function HTTPServer:use_markdown(path, rootdir, opts, name)
