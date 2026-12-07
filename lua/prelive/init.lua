@@ -5,10 +5,17 @@ local mime = require("prelive.core.http.util.mime")
 local util = require("prelive.util")
 local webbrowser = require("prelive.core.webbrowser")
 
+--- @class prelive.DirSecurityOpts
+--- @field allow_same_origin_frame? boolean
+--- @field allow_svg_object? boolean
+
 --- @class prelive.GoOpts
 --- @field watch? boolean
 --- @field open? boolean
 --- @field bufnr? integer
+--- @field reload_mode? "full" | "morph"
+--- @field morph_selector? string
+--- @field security? prelive.DirSecurityOpts
 
 --- @class prelive
 --- @field _server? prelive.PreLiveServer
@@ -103,7 +110,12 @@ function M.go(dir, file, go_opts)
     end
   end
 
-  local top_page = M._server:add_directory(real_dir, resolved_opts.watch)
+  local dir_opts = {
+    reload_mode = resolved_opts.reload_mode,
+    morph_selector = resolved_opts.morph_selector,
+    security = resolved_opts.security,
+  }
+  local top_page = M._server:add_directory(real_dir, resolved_opts.watch, dir_opts)
   if not top_page then
     return nil
   end
@@ -238,6 +250,48 @@ function M.reload(dir)
   end
 
   M._server:notify_update(real_dir)
+end
+
+--- Broadcast a custom SSE event to all connected clients of a served directory.
+--- @param dir? string
+--- @param event string
+--- @param data? string | table
+--- @return boolean ok
+function M.broadcast(dir, event, data)
+  util.validate("dir", dir, "string", true)
+  util.validate("event", event, "string", false)
+  if not M._server then
+    log.warn("The server is not running.")
+    return false
+  end
+
+  local target_dir = dir or vim.uv.cwd() or "."
+  local real_dir = util.resolve_dir(target_dir) or vim.fs.normalize(target_dir)
+  return M._server:broadcast(real_dir, event, data)
+end
+
+--- Atomically replace the serving root directory for a served key directory.
+--- @param key_dir string
+--- @param new_serve_dir string
+--- @param opts? { reload?: boolean }
+--- @return boolean ok
+function M.set_root(key_dir, new_serve_dir, opts)
+  util.validate("key_dir", key_dir, "string", false)
+  util.validate("new_serve_dir", new_serve_dir, "string", false)
+  util.validate("opts", opts, "table", true)
+  if not M._server then
+    log.warn("The server is not running.")
+    return false
+  end
+
+  local real_key_dir = util.resolve_dir(key_dir) or vim.fs.normalize(key_dir)
+  local real_new_dir, err = util.resolve_dir(new_serve_dir)
+  if not real_new_dir then
+    log.error("%s", err)
+    return false
+  end
+
+  return M._server:set_root(real_key_dir, real_new_dir, opts)
 end
 
 return M
