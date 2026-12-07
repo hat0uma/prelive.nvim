@@ -361,6 +361,30 @@ function Watcher:_enqueue_change(file)
   end)
 end
 
+--- Clear all watched files and directory handles without stopping the watcher.
+function Watcher:clear()
+  self._watch_files = {}
+  self._poll_fallback_files = {}
+  self._pending_changes = {}
+  self._suppress_until = {}
+
+  if self._timer and not self._timer:is_closing() then
+    pcall(function()
+      self._timer:stop()
+    end)
+  end
+  if self._debounce_timer and not self._debounce_timer:is_closing() then
+    pcall(function()
+      self._debounce_timer:stop()
+    end)
+  end
+
+  for _, dh in pairs(self._dir_handles) do
+    safe_close(dh.handle)
+  end
+  self._dir_handles = {}
+end
+
 --- Close all handles idempotently and prevent any late callbacks from firing.
 function Watcher:close()
   if self._closed then

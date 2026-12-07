@@ -8,6 +8,17 @@
   const themeBtn = document.getElementById("prelive-theme-toggle");
   if (!root || !container) return;
 
+  const config = {
+    eventsUrl: root.dataset.eventsUrl || "",
+    fragmentUrl: root.dataset.fragmentUrl || "",
+    syncScroll: root.dataset.syncScroll !== "false",
+    mermaidSrc: root.dataset.mermaidSrc || "",
+  };
+
+  let lastEtag = root.dataset.etag || "";
+  const reducedMotionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
+  const darkSchemeQuery = window.matchMedia("(prefers-color-scheme: dark)");
+
   // Theme switcher (Auto / Light / Dark) persisted in localStorage
   const THEME_STORAGE_KEY = "prelive-md-theme";
   const THEME_ORDER = ["auto", "light", "dark"];
@@ -41,6 +52,166 @@
 
   let currentTheme = readSavedTheme();
   applyTheme(currentTheme, false);
+
+  function setStatus(state, label) {
+    if (!statusEl || !statusTextEl) return;
+    statusEl.dataset.state = state;
+    statusTextEl.textContent = label;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Lazy Mermaid loader, WeakMap cache, and serialized renderer
+  // ---------------------------------------------------------------------------
+  const mermaidState = new WeakMap();
+  let mermaidSeq = 0;
+  let mermaidLoadPromise = null;
+  let isRenderingMermaid = false;
+  let pendingMermaidRender = false;
+  let lastInitializedTheme = null;
+
+  function isDarkThemeActive() {
+    const attr = document.documentElement.dataset.theme;
+    if (attr === "dark") return true;
+    if (attr === "light") return false;
+    return darkSchemeQuery.matches;
+  }
+
+  function ensureMermaidLoaded() {
+    if (typeof window.mermaid !== "undefined") {
+      return Promise.resolve(window.mermaid);
+    }
+    if (!config.mermaidSrc) {
+      return Promise.resolve(null);
+    }
+    if (mermaidLoadPromise) {
+      return mermaidLoadPromise;
+    }
+    mermaidLoadPromise = new Promise((resolve) => {
+      const script = document.createElement("script");
+      script.src = config.mermaidSrc;
+      script.async = true;
+      script.addEventListener("load", () => {
+        resolve(typeof window.mermaid !== "undefined" ? window.mermaid : null);
+      });
+      script.addEventListener("error", () => {
+        mermaidLoadPromise = null;
+        resolve(null);
+      });
+      document.head.appendChild(script);
+    });
+    return mermaidLoadPromise;
+  }
+
+  function clearMermaidOutput(wrap) {
+    delete wrap.dataset.mermaidRendered;
+    mermaidState.delete(wrap);
+    const oldSvg = wrap.querySelector(".prelive-mermaid-svg");
+    if (oldSvg) oldSvg.remove();
+    const oldErr = wrap.querySelector(".prelive-mermaid-error");
+    if (oldErr) oldErr.remove();
+  }
+
+  async function renderMermaidBlocks() {
+    if (!config.mermaidSrc) return;
+    const blocks = container.querySelectorAll(".prelive-mermaid");
+    if (blocks.length === 0) return;
+
+    if (isRenderingMermaid) {
+      pendingMermaidRender = true;
+      return;
+    }
+    isRenderingMermaid = true;
+    pendingMermaidRender = false;
+
+    try {
+      const mermaidLib = await ensureMermaidLoaded();
+      if (!mermaidLib) return;
+
+      const currentBlocks = container.querySelectorAll(".prelive-mermaid");
+      if (currentBlocks.length === 0) return;
+
+      const themeName = isDarkThemeActive() ? "dark" : "default";
+      if (lastInitializedTheme !== themeName) {
+        try {
+          mermaidLib.initialize({
+            startOnLoad: false,
+            securityLevel: "strict",
+            theme: themeName,
+          });
+          lastInitializedTheme = themeName;
+        } catch (_err) {
+          return;
+        }
+      }
+
+      for (let i = 0; i < currentBlocks.length; i++) {
+        const wrap = currentBlocks[i];
+        const pre = wrap.querySelector("pre.mermaid");
+        if (!pre) continue;
+
+        const source = (pre.textContent || "").trim();
+        if (!source) {
+          clearMermaidOutput(wrap);
+          continue;
+        }
+
+        const renderKey = `${themeName}:${source}`;
+        const prevState = mermaidState.get(wrap);
+        if (prevState && prevState.key === renderKey && wrap.querySelector(".prelive-mermaid-svg")) {
+          wrap.dataset.mermaidRendered = "true";
+          continue;
+        }
+
+        const prevErr = wrap.querySelector(".prelive-mermaid-error");
+        if (prevErr) prevErr.remove();
+
+        try {
+          mermaidSeq += 1;
+          const id = `prelive-mermaid-${mermaidSeq}`;
+          const result = await mermaidLib.render(id, source);
+
+          // Discard stale async render if DOM or theme changed while awaiting
+          const latestTheme = isDarkThemeActive() ? "dark" : "default";
+          const latestSource = pre.isConnected ? (pre.textContent || "").trim() : "";
+          if (!wrap.isConnected || !pre.isConnected || latestSource !== source || latestTheme !== themeName) {
+            pendingMermaidRender = true;
+            continue;
+          }
+
+          let svgBox = wrap.querySelector(".prelive-mermaid-svg");
+          if (!svgBox) {
+            svgBox = document.createElement("div");
+            svgBox.className = "prelive-mermaid-svg";
+            wrap.insertBefore(svgBox, pre);
+          }
+          svgBox.innerHTML = result.svg;
+          wrap.dataset.mermaidRendered = "true";
+          mermaidState.set(wrap, { key: renderKey });
+        } catch (err) {
+          const latestTheme = isDarkThemeActive() ? "dark" : "default";
+          const latestSource = pre.isConnected ? (pre.textContent || "").trim() : "";
+          if (!wrap.isConnected || !pre.isConnected || latestSource !== source || latestTheme !== themeName) {
+            pendingMermaidRender = true;
+            continue;
+          }
+          delete wrap.dataset.mermaidRendered;
+          mermaidState.delete(wrap);
+          const oldSvg = wrap.querySelector(".prelive-mermaid-svg");
+          if (oldSvg) oldSvg.remove();
+          const errBox = document.createElement("div");
+          errBox.className = "prelive-mermaid-error";
+          errBox.textContent = `Mermaid syntax error: ${err && err.message ? err.message : String(err)}`;
+          wrap.insertBefore(errBox, pre);
+        }
+      }
+    } finally {
+      isRenderingMermaid = false;
+      if (pendingMermaidRender) {
+        renderMermaidBlocks();
+      }
+    }
+  }
+
   if (themeBtn) {
     themeBtn.addEventListener("click", () => {
       const idx = THEME_ORDER.indexOf(currentTheme);
@@ -50,22 +221,17 @@
     });
   }
 
-  const config = {
-    eventsUrl: root.dataset.eventsUrl || "",
-    fragmentUrl: root.dataset.fragmentUrl || "",
-    syncScroll: root.dataset.syncScroll !== "false",
-    mermaid: root.dataset.mermaid === "true",
-  };
-
-  let lastEtag = root.dataset.etag || "";
-  const reducedMotionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
-
-  function setStatus(state, label) {
-    if (!statusEl || !statusTextEl) return;
-    statusEl.dataset.state = state;
-    statusTextEl.textContent = label;
+  if (darkSchemeQuery && typeof darkSchemeQuery.addEventListener === "function") {
+    darkSchemeQuery.addEventListener("change", () => {
+      if (!document.documentElement.dataset.theme) {
+        renderMermaidBlocks();
+      }
+    });
   }
 
+  // ---------------------------------------------------------------------------
+  // Scroll anchor capture & DOM morphing
+  // ---------------------------------------------------------------------------
   function captureScrollAnchor() {
     const scrollY = window.scrollY;
     if (scrollY <= 2) return { atTop: true, scrollY: 0, line: null, offsetTop: 0 };
@@ -95,9 +261,11 @@
   }
 
   function syncAttributes(oldEl, newEl) {
+    const isMermaidWrap = oldEl.classList.contains("prelive-mermaid");
     for (let i = oldEl.attributes.length - 1; i >= 0; i--) {
       const name = oldEl.attributes[i].name;
       if (name === "open" && oldEl.tagName === "DETAILS") continue;
+      if (name === "data-mermaid-rendered" && isMermaidWrap) continue;
       if (!newEl.hasAttribute(name)) oldEl.removeAttribute(name);
     }
     for (let i = 0; i < newEl.attributes.length; i++) {
@@ -168,82 +336,7 @@
         rafApplyId = 0;
         const anchor = captureScrollAnchor();
         morphChildren(container, nextRoot);
-        const darkSchemeQuery = window.matchMedia("(prefers-color-scheme: dark)");
-  let mermaidSeq = 0;
-
-  function isDarkThemeActive() {
-    const attr = document.documentElement.dataset.theme;
-    if (attr === "dark") return true;
-    if (attr === "light") return false;
-    return darkSchemeQuery.matches;
-  }
-
-  async function renderMermaidBlocks() {
-    if (!config.mermaid || typeof window.mermaid === "undefined") return;
-    const blocks = container.querySelectorAll(".prelive-mermaid");
-    if (blocks.length === 0) return;
-
-    const themeName = isDarkThemeActive() ? "dark" : "default";
-    try {
-      window.mermaid.initialize({
-        startOnLoad: false,
-        securityLevel: "strict",
-        theme: themeName,
-      });
-    } catch (_err) {
-      return;
-    }
-
-    for (let i = 0; i < blocks.length; i++) {
-      const wrap = blocks[i];
-      const pre = wrap.querySelector("pre.mermaid");
-      if (!pre) continue;
-
-      const source = (pre.textContent || "").trim();
-      if (!source) continue;
-
-      const renderKey = `${themeName}:${source}`;
-      if (wrap.dataset.mermaidRenderedKey === renderKey && wrap.querySelector(".prelive-mermaid-svg")) {
-        continue;
-      }
-
-      const prevErr = wrap.querySelector(".prelive-mermaid-error");
-      if (prevErr) prevErr.remove();
-
-      try {
-        mermaidSeq += 1;
-        const id = `prelive-mermaid-${mermaidSeq}`;
-        const result = await window.mermaid.render(id, source);
-        let svgBox = wrap.querySelector(".prelive-mermaid-svg");
-        if (!svgBox) {
-          svgBox = document.createElement("div");
-          svgBox.className = "prelive-mermaid-svg";
-          wrap.insertBefore(svgBox, pre);
-        }
-        svgBox.innerHTML = result.svg;
-        wrap.dataset.mermaidRendered = "true";
-        wrap.dataset.mermaidRenderedKey = renderKey;
-      } catch (err) {
-        delete wrap.dataset.mermaidRendered;
-        delete wrap.dataset.mermaidRenderedKey;
-        const oldSvg = wrap.querySelector(".prelive-mermaid-svg");
-        if (oldSvg) oldSvg.remove();
-        const errBox = document.createElement("div");
-        errBox.className = "prelive-mermaid-error";
-        errBox.textContent = `Mermaid syntax error: ${err && err.message ? err.message : String(err)}`;
-        wrap.insertBefore(errBox, pre);
-      }
-    }
-  }
-
-  if (darkSchemeQuery && typeof darkSchemeQuery.addEventListener === "function") {
-    darkSchemeQuery.addEventListener("change", () => {
-      if (!document.documentElement.dataset.theme) renderMermaidBlocks();
-    });
-  }
-
-  enhanceCodeBlocks();
-  renderMermaidBlocks();
+        enhanceCodeBlocks();
         renderMermaidBlocks();
         restoreScrollAnchor(anchor);
       });
@@ -255,6 +348,9 @@
     }
   }
 
+  // ---------------------------------------------------------------------------
+  // Cursor-line scroll sync
+  // ---------------------------------------------------------------------------
   let pendingCursorLine = null;
   let cursorRafId = 0;
   let lastActiveEl = null;
@@ -314,6 +410,9 @@
     });
   }
 
+  // ---------------------------------------------------------------------------
+  // SSE connection with exponential backoff + jitter
+  // ---------------------------------------------------------------------------
   const BACKOFF_BASE_MS = 500;
   const BACKOFF_MAX_MS = 15000;
   let eventSource = null;
@@ -379,6 +478,9 @@
     }
   });
 
+  // ---------------------------------------------------------------------------
+  // Code block hover copy button
+  // ---------------------------------------------------------------------------
   async function copyText(text) {
     if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
       await navigator.clipboard.writeText(text);
@@ -431,6 +533,7 @@
   }
 
   enhanceCodeBlocks();
+  renderMermaidBlocks();
   setStatus("reconnecting", "Connecting");
   connect();
 })();

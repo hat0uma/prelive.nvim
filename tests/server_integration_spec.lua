@@ -330,4 +330,100 @@ describe("PreLive generic primitive extensions (morph, broadcast, set_root, dir 
       assert.is_true(got_events, "expected navigate, anchor, and raw string SSE events")
     end
   )
+
+  it("should serve custom mermaid.min.js with dynamic stat ETag and reject http:// mermaid.src", function()
+    local tmp_dir = vim.fn.tempname()
+    vim.fn.mkdir(tmp_dir, "p")
+    local custom_js = vim.fs.joinpath(tmp_dir, "custom_mermaid.js")
+    vim.fn.writefile({ "window.mermaid = { v: 1 };" }, custom_js)
+    vim.fn.writefile({ "# Test" }, vim.fs.joinpath(tmp_dir, "README.md"))
+
+    local cfg = vim.deepcopy(config.defaults)
+    cfg.markdown.live_buffer_sync = false
+    cfg.markdown.mermaid = { enabled = true, src = custom_js }
+
+    local s = PreLiveServer:new("127.0.0.1", 0, cfg)
+    assert.is_true(s:start_serve())
+    local p = s._instance:get_bound_port()
+
+    local r1 = http_request(
+      p,
+      ("GET /__prelive/mermaid.min.js HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nConnection: close\r\n\r\n"):format(p)
+    )
+    assert.is_truthy(r1:find("HTTP/1.1 200", 1, true))
+    assert.is_truthy(r1:find("Cache-Control: no-cache", 1, true))
+    local etag1 = r1:match("ETag: ([^\r\n]+)")
+    assert.is_not_nil(etag1)
+    assert.is_nil(etag1:find("prelive-mermaid-11.17.2", 1, true))
+
+    -- Update custom file -> ETag must change
+    vim.fn.writefile({ "window.mermaid = { v: 2, updated: true };" }, custom_js)
+    local r2 = http_request(
+      p,
+      ("GET /__prelive/mermaid.min.js HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nIf-None-Match: %s\r\nConnection: close\r\n\r\n"):format(
+        p,
+        etag1
+      )
+    )
+    assert.is_truthy(r2:find("HTTP/1.1 200", 1, true))
+    assert.is_truthy(r2:find("updated: true", 1, true))
+
+    s:close()
+
+    -- Non-HTTPS URL must fall back to bundled /__prelive/mermaid.min.js (never emit http://)
+    local cfg_http = vim.deepcopy(config.defaults)
+    cfg_http.markdown.live_buffer_sync = false
+    cfg_http.markdown.mermaid = { enabled = true, src = "http://insecure.example/mermaid.js" }
+    local s2 = PreLiveServer:new("127.0.0.1", 0, cfg_http)
+    assert.is_true(s2:start_serve())
+    local p2 = s2._instance:get_bound_port()
+    local u2 = assert(s2:add_directory(tmp_dir, false))
+    local id2 = u2:match("/static/(%d+)/")
+    local page = http_request(
+      p2,
+      ("GET /static/%s/ HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nConnection: close\r\n\r\n"):format(id2, p2)
+    )
+    assert.is_nil(page:find("http://insecure.example", 1, true))
+    assert.is_truthy(page:find('data-mermaid-src="/__prelive/mermaid.min.js"', 1, true))
+
+    s2:close()
+    vim.fn.delete(tmp_dir, "rf")
+  end)
+
+  it("should clear stale watcher and route markdown buffer changes to serve_dir after set_root()", function()
+    local base = vim.fn.tempname()
+    local dir_a = vim.fs.joinpath(base, "a")
+    local dir_b = vim.fs.joinpath(base, "b")
+    vim.fn.mkdir(dir_a, "p")
+    vim.fn.mkdir(dir_b, "p")
+    local file_a = vim.fs.joinpath(dir_a, "doc.md")
+    local file_b = vim.fs.joinpath(dir_b, "doc.md")
+    vim.fn.writefile({ "# A" }, file_a)
+    vim.fn.writefile({ "# B" }, file_b)
+
+    local cfg = vim.deepcopy(config.defaults)
+    local s = PreLiveServer:new("127.0.0.1", 0, cfg)
+    assert.is_true(s:start_serve())
+    local url = assert(s:add_directory(dir_a, true))
+    local id = tonumber(url:match("/static/(%d+)/"))
+    local entry = s._dirs[id]
+
+    entry.watcher:add_watch_file(file_a)
+    assert.is_not_nil(next(entry.watcher._watch_files))
+
+    assert.is_true(s:set_root(dir_a, dir_b))
+    -- Stale watcher entries from dir_a must be cleared
+    assert.is_nil(next(entry.watcher._watch_files))
+
+    -- Simulated buffer change under dir_b (serve_dir) must trigger update for entry
+    local gen_before = entry.generation
+    s._markdown_service._on_buffer_change(file_b, false)
+    vim.wait(150, function()
+      return entry.generation > gen_before
+    end, 10)
+    assert.is_true(entry.generation > gen_before)
+
+    s:close()
+    vim.fn.delete(base, "rf")
+  end)
 end)

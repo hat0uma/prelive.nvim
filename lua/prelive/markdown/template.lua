@@ -121,11 +121,9 @@ function M.render_page(opts)
   local fragment_url = util.escape_html(opts.fragment_url or "")
   local etag = util.escape_html(opts.etag or "")
   local sync_scroll = opts.sync_scroll == false and "false" or "true"
-  local mermaid_tag = ""
-  local mermaid_attr = "false"
-  if opts.mermaid_src and opts.mermaid_src ~= "" then
-    mermaid_tag = '  <script src="' .. util.escape_html(opts.mermaid_src) .. '" defer></script>\n'
-    mermaid_attr = "true"
+  local mermaid_src_attr = ""
+  if type(opts.mermaid_src) == "string" and opts.mermaid_src ~= "" then
+    mermaid_src_attr = util.escape_html(opts.mermaid_src)
   end
 
   return table.concat({
@@ -142,7 +140,6 @@ function M.render_page(opts)
     '  <link rel="stylesheet" href="',
     M.CSS_PATH,
     '">\n',
-    mermaid_tag,
     '  <script src="',
     M.JS_PATH,
     '" defer></script>\n',
@@ -155,8 +152,8 @@ function M.render_page(opts)
     etag,
     '" data-sync-scroll="',
     sync_scroll,
-    '" data-mermaid="',
-    mermaid_attr,
+    '" data-mermaid-src="',
+    mermaid_src_attr,
     '">\n',
     '  <article id="markdown-body" class="markdown-body">\n',
     opts.body_html or "",

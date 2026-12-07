@@ -1,4 +1,5 @@
 local highlight = require("prelive.markdown.highlight")
+local log = require("prelive.core.log")
 local parser = require("prelive.markdown.parser")
 local template = require("prelive.markdown.template")
 local util = require("prelive.util")
@@ -375,8 +376,20 @@ function MarkdownService:create_provider(get_generation)
     local mermaid_src = nil
     if self._opts.mermaid and self._opts.mermaid.enabled ~= false then
       local configured = self._opts.mermaid.src
-      if type(configured) == "string" and configured:match("^https?://") then
-        mermaid_src = configured
+      if type(configured) == "string" and configured ~= "" then
+        if configured:match("^https://") then
+          mermaid_src = configured
+        elseif configured:match("^[%a][%w%+%-%.]*://") then
+          if not self._warned_insecure_mermaid then
+            self._warned_insecure_mermaid = true
+            vim.schedule(function()
+              log.warn("Ignoring non-HTTPS mermaid.src URL '%s'; falling back to bundled offline Mermaid.", configured)
+            end)
+          end
+          mermaid_src = template.MERMAID_JS_PATH
+        else
+          mermaid_src = template.MERMAID_JS_PATH
+        end
       else
         mermaid_src = template.MERMAID_JS_PATH
       end
