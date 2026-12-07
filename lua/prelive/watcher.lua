@@ -150,7 +150,7 @@ function Watcher:_evict_excess(only_missing, limit, protect_file)
   if count >= limit then
     local victim = oldest_missing_file or oldest_file
     if victim then
-      self:remove_watch_file(victim)
+      self:remove_watch_file(victim, true)
     end
   end
 end
@@ -223,7 +223,8 @@ end
 
 --- Remove a file from watch list and release unused directory handles.
 --- @param file string
-function Watcher:remove_watch_file(file)
+--- @param keep_pending? boolean When true (capacity eviction), preserve any already-queued change notification.
+function Watcher:remove_watch_file(file, keep_pending)
   file = util.normalize_dir(file)
   local entry = self._watch_files[file]
   if not entry then
@@ -231,7 +232,9 @@ function Watcher:remove_watch_file(file)
   end
   self._watch_files[file] = nil
   self._poll_fallback_files[file] = nil
-  self._pending_changes[file] = nil
+  if not keep_pending then
+    self._pending_changes[file] = nil
+  end
   self._suppress_until[file] = nil
 
   local dh = self._dir_handles[entry.dir]
