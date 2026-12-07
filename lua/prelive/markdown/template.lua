@@ -277,11 +277,43 @@ body { margin: 0; padding: 0; min-height: 100vh; }
   transition: background-color 0.6s ease-out;
 }
 
-.prelive-status {
+.prelive-controls {
   position: fixed;
   right: 16px;
   bottom: 16px;
   z-index: 9999;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.prelive-theme-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-default);
+  background: var(--status-bg);
+  color: var(--fg-muted);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  line-height: 1;
+  box-shadow: var(--status-shadow);
+  cursor: pointer;
+  user-select: none;
+  opacity: 0.38;
+  transition: opacity 0.25s ease, color 0.2s ease, border-color 0.2s ease;
+}
+.prelive-theme-btn:hover,
+.prelive-theme-btn:focus-visible {
+  opacity: 1;
+  color: var(--fg-default);
+  border-color: var(--accent-fg);
+  outline: none;
+}
+
+.prelive-status {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -305,7 +337,7 @@ body { margin: 0; padding: 0; min-height: 100vh; }
 .prelive-status[data-state="disconnected"] .prelive-status-dot { background-color: var(--danger-fg); }
 
 @media print {
-  .prelive-status { display: none !important; }
+  .prelive-controls { display: none !important; }
   .markdown-body { max-width: none; padding: 0; }
 }
 ]==]
@@ -318,7 +350,49 @@ local JS = [==[
   const container = document.getElementById("markdown-body");
   const statusEl = document.getElementById("prelive-status");
   const statusTextEl = document.getElementById("prelive-status-text");
+  const themeBtn = document.getElementById("prelive-theme-toggle");
   if (!root || !container) return;
+
+  // Theme switcher (Auto / Light / Dark) persisted in localStorage
+  const THEME_STORAGE_KEY = "prelive-md-theme";
+  const THEME_ORDER = ["auto", "light", "dark"];
+  const THEME_LABELS = { auto: "◐ Auto", light: "☀ Light", dark: "☾ Dark" };
+
+  function readSavedTheme() {
+    try {
+      const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
+      if (saved === "auto" || saved === "light" || saved === "dark") return saved;
+    } catch (_err) {}
+    const initial = document.documentElement.dataset.theme;
+    return (initial === "light" || initial === "dark") ? initial : "auto";
+  }
+
+  function applyTheme(mode, persist) {
+    if (mode === "light" || mode === "dark") {
+      document.documentElement.dataset.theme = mode;
+    } else {
+      delete document.documentElement.dataset.theme;
+      mode = "auto";
+    }
+    if (themeBtn) {
+      themeBtn.textContent = THEME_LABELS[mode];
+      themeBtn.dataset.themeMode = mode;
+      themeBtn.setAttribute("aria-label", `Theme: ${mode} (click to switch)`);
+    }
+    if (persist) {
+      try { window.localStorage.setItem(THEME_STORAGE_KEY, mode); } catch (_err) {}
+    }
+  }
+
+  let currentTheme = readSavedTheme();
+  applyTheme(currentTheme, false);
+  if (themeBtn) {
+    themeBtn.addEventListener("click", () => {
+      const idx = THEME_ORDER.indexOf(currentTheme);
+      currentTheme = THEME_ORDER[(idx + 1) % THEME_ORDER.length];
+      applyTheme(currentTheme, true);
+    });
+  }
 
   const config = {
     eventsUrl: root.dataset.eventsUrl || "",
@@ -616,8 +690,11 @@ function M.render_page(opts)
     '  <article id="markdown-body" class="markdown-body">\n',
     opts.body_html or "",
     "\n  </article>\n",
-    '  <div id="prelive-status" class="prelive-status" data-state="reconnecting" aria-live="polite">',
+    '  <div class="prelive-controls">\n',
+    '    <button id="prelive-theme-toggle" class="prelive-theme-btn" type="button" aria-label="Switch theme">Auto</button>\n',
+    '    <div id="prelive-status" class="prelive-status" data-state="reconnecting" aria-live="polite">',
     '<span class="prelive-status-dot"></span><span id="prelive-status-text">Connecting</span></div>\n',
+    '  </div>\n',
     "</body>\n",
     "</html>\n",
   })

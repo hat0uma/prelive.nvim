@@ -71,4 +71,23 @@ describe("markdown.highlight (Tree-sitter offline syntax highlighting)", functio
     assert.is_truthy(css:find("--hl-comment:", 1, true))
     assert.is_truthy(css:find("--hl-function:", 1, true))
   end)
+
+  it("should render CSP-safe browser theme toggle button and persistence script", function()
+    local page = template.render_page({
+      title = "Demo",
+      body_html = "<p>hi</p>",
+      events_url = "/events/1",
+      fragment_url = "/static/1/README.md?fragment=1",
+    })
+    assert.is_truthy(page:find('id="prelive-theme-toggle"', 1, true))
+    assert.is_nil(page:find("onclick=", 1, true))
+
+    local css = template.get_css()
+    assert.is_truthy(css:find(".prelive-controls", 1, true))
+    assert.is_truthy(css:find(".prelive-theme-btn", 1, true))
+
+    local js = template.get_js()
+    assert.is_truthy(js:find("prelive-md-theme", 1, true))
+    assert.is_truthy(js:find('addEventListener("click"', 1, true))
+  end)
 end)
