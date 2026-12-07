@@ -36,7 +36,6 @@ lazy.nvim:
   opts = {},
   cmd = {
     "PreLiveGo",
-    "PreLiveMarkdown",
     "PreLiveReload",
     "PreLiveStatus",
     "PreLiveClose",
@@ -200,7 +199,6 @@ require('prelive').setup {
 ### Commands
 
 - `:PreLiveGo [dir] [file]`: Start the server and open the specified directory or file (`.html`, `.md`, `.markdown`, etc.) in the browser. With 0 arguments, previews the current buffer (serving cwd if inside cwd, or the file's parent directory). With 1 file argument, automatically serves its parent directory and opens the file.
-- `:PreLiveMarkdown`: Preview the current Markdown buffer with live unsaved-edit sync and cursor scroll sync.
 - `:PreLiveReload [dir]`: Force reload a served directory (defaults to cwd).
 - `:PreLiveStatus`: Show the status of the served directories and open one in the browser.
 - `:PreLiveClose`: Select a directory to stop serving.
@@ -213,12 +211,6 @@ Preview the current buffer (HTML or Markdown):
 
 ```vim
 :PreLiveGo
-```
-
-Preview the current Markdown buffer directly:
-
-```vim
-:PreLiveMarkdown
 ```
 
 Start the server and serve a specific directory or file:

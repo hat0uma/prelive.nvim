@@ -36,12 +36,6 @@ end, {
   desc = "Start prelive server and open a directory or file in the browser",
 })
 
-vim.api.nvim_create_user_command("PreLiveMarkdown", function()
-  require("prelive").preview_buffer(0)
-end, {
-  desc = "Preview the current Markdown buffer with live sync",
-})
-
 vim.api.nvim_create_user_command("PreLiveReload", function(opts)
   require("prelive").reload(opts.fargs[1])
 end, {
