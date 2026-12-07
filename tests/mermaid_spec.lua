@@ -49,8 +49,8 @@ describe("markdown Mermaid preview", function()
       fragment_url = "/static/1/README.md?fragment=1",
       mermaid_src = "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js",
     })
-    assert.is_truthy(page:find('src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"', 1, true))
-    assert.is_truthy(page:find('data-mermaid="true"', 1, true))
+    assert.is_nil(page:find('<script src="https://cdn.jsdelivr.net', 1, true))
+    assert.is_truthy(page:find('data-mermaid-src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"', 1, true))
 
     local js = template.get_js()
     assert.is_truthy(js:find('securityLevel: "strict"', 1, true))

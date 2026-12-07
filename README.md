@@ -264,6 +264,9 @@ prelive.open_log()
 prelive.reload(dir)
 ```
 
+
+> **Note (`reload_mode = "morph"`)**: Morph mode patches `morph_selector` and `document.title` without a full reload, and automatically falls back to a full reload if `<head>` stylesheet/script references change (changes inside external CSS/JS files still require a full reload or file-level reload).
+
 ## 🤝 Contributing
 
 Contributions are welcome! Please open an issue or submit a pull request on GitHub.

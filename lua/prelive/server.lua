@@ -115,6 +115,22 @@ local RELOAD_JS_BODY = [==[
       }
       const html = await res.text();
       const doc = new DOMParser().parseFromString(html, "text/html");
+      const headAssetSig = (d) => {
+        if (!d || !d.head) return "";
+        const parts = [];
+        const nodes = d.head.querySelectorAll('link[rel="stylesheet"], script[src], style');
+        for (let i = 0; i < nodes.length; i++) {
+          const el = nodes[i];
+          if (el.tagName === "STYLE") parts.push("S:" + (el.textContent || ""));
+          else if (el.tagName === "LINK") parts.push("L:" + (el.getAttribute("href") || ""));
+          else parts.push("J:" + (el.getAttribute("src") || ""));
+        }
+        return parts.join("\n");
+      };
+      if (headAssetSig(document) !== headAssetSig(doc)) {
+        fallbackReload();
+        return;
+      }
       const currentTarget = document.querySelector(morphSelector);
       const nextTarget = doc.querySelector(morphSelector);
       if (!currentTarget || !nextTarget) {
@@ -379,40 +395,58 @@ function PreLiveServer:start_serve()
 
   -- Serve bundled (or custom local) mermaid.min.js for 100% offline diagram rendering
   local mermaid_cfg = self._markdown_options.mermaid
-  if
-    mermaid_cfg
-    and mermaid_cfg.enabled ~= false
-    and not (type(mermaid_cfg.src) == "string" and mermaid_cfg.src:match("^https?://"))
-  then
-    local custom_path = (type(mermaid_cfg.src) == "string" and mermaid_cfg.src ~= "")
-        and vim.fs.normalize(mermaid_cfg.src)
-      or nil
+  local is_https_mermaid = mermaid_cfg
+    and type(mermaid_cfg.src) == "string"
+    and mermaid_cfg.src:match("^https://") ~= nil
+  if mermaid_cfg and mermaid_cfg.enabled ~= false and not is_https_mermaid then
+    local custom_path = nil
+    if type(mermaid_cfg.src) == "string" and mermaid_cfg.src ~= "" then
+      if not mermaid_cfg.src:match("^[%a][%w%+%-%.]*://") then
+        custom_path = vim.fs.normalize(mermaid_cfg.src)
+      end
+    end
+    local cached_custom_fp = nil
     local cached_custom_js = nil
-    local mermaid_etag = '"prelive-mermaid-11.17.2"'
+    local bundled_etag = '"prelive-mermaid-11.17.2"'
+
     self._instance:get(md_template.MERMAID_JS_PATH, function(req, res) --- @async
-      res.headers:set("ETag", mermaid_etag)
+      if custom_path then
+        local stat = vim.uv.fs_stat(custom_path)
+        if not stat or stat.type ~= "file" then
+          res:write_header(http.status.NOT_FOUND)
+          return
+        end
+        local nsec = stat.mtime and stat.mtime.nsec or 0
+        local custom_etag = string.format('"%x-%x-%x"', stat.size, stat.mtime.sec, nsec)
+        res.headers:set("ETag", custom_etag)
+        res.headers:set("Cache-Control", "no-cache")
+        if req.headers:get("If-None-Match") == custom_etag then
+          res:write_header(http.status.NOT_MODIFIED)
+          return
+        end
+        if cached_custom_fp ~= custom_etag or not cached_custom_js then
+          local f = io.open(custom_path, "rb")
+          if not f then
+            res:write_header(http.status.NOT_FOUND)
+            return
+          end
+          cached_custom_js = f:read("*a")
+          f:close()
+          cached_custom_fp = custom_etag
+        end
+        res.headers:set("Content-Type", "application/javascript; charset=utf-8")
+        res:write(cached_custom_js)
+        return
+      end
+
+      res.headers:set("ETag", bundled_etag)
       res.headers:set("Cache-Control", "public, max-age=86400")
-      if req.headers:get("If-None-Match") == mermaid_etag then
+      if req.headers:get("If-None-Match") == bundled_etag then
         res:write_header(http.status.NOT_MODIFIED)
         return
       end
 
-      local js_body
-      if custom_path then
-        if cached_custom_js == nil then
-          local f = io.open(custom_path, "rb")
-          if f then
-            cached_custom_js = f:read("*a") or false
-            f:close()
-          else
-            cached_custom_js = false
-          end
-        end
-        js_body = cached_custom_js ~= false and cached_custom_js or nil
-      else
-        js_body = md_template.get_mermaid_js()
-      end
-
+      local js_body = md_template.get_mermaid_js()
       if not js_body then
         res:write_header(http.status.NOT_FOUND)
         return
@@ -428,7 +462,8 @@ function PreLiveServer:start_serve()
       markdown = self._markdown_options,
       on_buffer_change = function(abs_path, is_saved)
         for _, entry in pairs(self._dirs) do
-          if util.relative_path(abs_path, entry.dir, false) then
+          local active_dir = entry.serve_dir or entry.dir
+          if util.relative_path(abs_path, active_dir, false) then
             if is_saved and entry.watcher then
               entry.watcher:suppress(abs_path, 300)
             end
@@ -438,7 +473,8 @@ function PreLiveServer:start_serve()
       end,
       on_cursor_move = function(abs_path, line)
         for id, entry in pairs(self._dirs) do
-          if util.relative_path(abs_path, entry.dir, false) then
+          local active_dir = entry.serve_dir or entry.dir
+          if util.relative_path(abs_path, active_dir, false) then
             self:_broadcast_cursor(id, line)
           end
         end
@@ -592,7 +628,13 @@ function PreLiveServer:set_root(key_dir, new_serve_dir, opts)
   end
 
   local entry = self._dirs[directory_id]
-  entry.serve_dir = util.normalize_dir(real_new_dir)
+  local normalized_new = util.normalize_dir(real_new_dir)
+  if entry.serve_dir ~= normalized_new then
+    entry.serve_dir = normalized_new
+    if entry.watcher and entry.watcher.clear then
+      entry.watcher:clear()
+    end
+  end
 
   if opts and opts.reload then
     self:notify_update(key_dir)
