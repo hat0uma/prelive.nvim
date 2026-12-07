@@ -189,6 +189,7 @@ body { margin: 0; padding: 0; min-height: 100vh; }
 }
 
 .markdown-body pre {
+  position: relative;
   padding: 16px;
   overflow: auto;
   font-size: 85%;
@@ -196,6 +197,42 @@ body { margin: 0; padding: 0; min-height: 100vh; }
   background-color: var(--bg-muted);
   border-radius: 6px;
   border: 1px solid var(--border-muted);
+}
+
+.prelive-copy-btn {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-default);
+  background: var(--status-bg);
+  color: var(--fg-muted);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  line-height: 1.2;
+  cursor: pointer;
+  user-select: none;
+  opacity: 0;
+  transition: opacity 0.18s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.markdown-body pre:hover .prelive-copy-btn,
+.markdown-body pre:focus-within .prelive-copy-btn,
+.prelive-copy-btn[data-copied="true"] {
+  opacity: 1;
+}
+
+.prelive-copy-btn:hover,
+.prelive-copy-btn:focus-visible {
+  color: var(--fg-default);
+  border-color: var(--accent-fg);
+  outline: none;
+}
+
+.prelive-copy-btn[data-copied="true"] {
+  color: var(--success-fg);
+  border-color: var(--success-fg);
 }
 .markdown-body pre code {
   display: inline;
@@ -306,6 +343,6 @@ body { margin: 0; padding: 0; min-height: 100vh; }
 .prelive-status[data-state="disconnected"] .prelive-status-dot { background-color: var(--danger-fg); }
 
 @media print {
-  .prelive-controls { display: none !important; }
+  .prelive-controls, .prelive-copy-btn { display: none !important; }
   .markdown-body { max-width: none; padding: 0; }
 }

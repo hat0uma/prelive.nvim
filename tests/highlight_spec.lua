@@ -90,4 +90,14 @@ describe("markdown.highlight (Tree-sitter offline syntax highlighting)", functio
     assert.is_truthy(js:find("prelive-md-theme", 1, true))
     assert.is_truthy(js:find('addEventListener("click"', 1, true))
   end)
+
+  it("should load extracted assets and include CSP-safe code copy button", function()
+    local css = template.get_css()
+    assert.is_truthy(css:find(".prelive-copy-btn", 1, true))
+
+    local js = template.get_js()
+    assert.is_truthy(js:find("enhanceCodeBlocks", 1, true))
+    assert.is_truthy(js:find("navigator.clipboard", 1, true))
+    assert.is_truthy(js:find("prelive-copy-btn", 1, true))
+  end)
 end)

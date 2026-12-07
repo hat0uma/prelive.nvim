@@ -125,7 +125,9 @@
   }
 
   function morphChildren(oldParent, newParent) {
-    const oldNodes = Array.from(oldParent.childNodes);
+    const oldNodes = Array.from(oldParent.childNodes).filter(
+      (n) => !(n.nodeType === Node.ELEMENT_NODE && n.classList.contains("prelive-copy-btn"))
+    );
     const newNodes = Array.from(newParent.childNodes);
     const maxLen = Math.max(oldNodes.length, newNodes.length);
     for (let i = 0; i < maxLen; i++) {
@@ -164,6 +166,7 @@
         rafApplyId = 0;
         const anchor = captureScrollAnchor();
         morphChildren(container, nextRoot);
+        enhanceCodeBlocks();
         restoreScrollAnchor(anchor);
       });
     } catch (_err) {
@@ -298,6 +301,58 @@
     }
   });
 
+  async function copyText(text) {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      await navigator.clipboard.writeText(text);
+      return;
+    }
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand("copy");
+    ta.remove();
+  }
+
+  function enhanceCodeBlocks() {
+    const blocks = container.querySelectorAll("pre");
+    for (let i = 0; i < blocks.length; i++) {
+      const pre = blocks[i];
+      if (pre.querySelector(".prelive-copy-btn")) continue;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "prelive-copy-btn";
+      btn.textContent = "Copy";
+      btn.setAttribute("aria-label", "Copy code");
+      let resetTimer = 0;
+      btn.addEventListener("click", async () => {
+        const codeEl = pre.querySelector("code");
+        const text = codeEl ? codeEl.textContent || "" : "";
+        try {
+          await copyText(text);
+          btn.textContent = "Copied!";
+          btn.dataset.copied = "true";
+          if (resetTimer) clearTimeout(resetTimer);
+          resetTimer = setTimeout(() => {
+            btn.textContent = "Copy";
+            delete btn.dataset.copied;
+          }, 1500);
+        } catch (_err) {
+          btn.textContent = "Failed";
+          if (resetTimer) clearTimeout(resetTimer);
+          resetTimer = setTimeout(() => {
+            btn.textContent = "Copy";
+          }, 1500);
+        }
+      });
+      pre.appendChild(btn);
+    }
+  }
+
+  enhanceCodeBlocks();
   setStatus("reconnecting", "Connecting");
   connect();
 })();
