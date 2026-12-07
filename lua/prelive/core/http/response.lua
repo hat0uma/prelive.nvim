@@ -117,12 +117,16 @@ function HTTPResponse:write(body, size, status_code)
 
   if self._connection:is_closing() then
     log.warn("Connection is already closing")
-    return
+    return "connection closing"
   end
 
-  self._connection:write(payload, function(err)
+  local is_uv = type(self._connection) == "userdata"
+  local write_req, write_err = self._connection:write(payload, function(err)
     coroutine.resume(thread, err)
   end)
+  if is_uv and not write_req then
+    return tostring(write_err or "write failed")
+  end
   return coroutine.yield() --- @type string?
 end
 
@@ -147,12 +151,16 @@ function HTTPResponse:write_header(status_code)
 
   if self._connection:is_closing() then
     log.info("Connection is already closing")
-    return
+    return "connection closing"
   end
 
-  self._connection:write(header_str, function(err)
+  local is_uv = type(self._connection) == "userdata"
+  local write_req, write_err = self._connection:write(header_str, function(err)
     coroutine.resume(thread, err)
   end)
+  if is_uv and not write_req then
+    return tostring(write_err or "write failed")
+  end
   return coroutine.yield() --- @type string?
 end
 
@@ -207,8 +215,9 @@ function HTTPResponse:write_chunk_nonblocking(data, on_done)
   end
 
   local payload = self._chunked and string.format("%x\r\n%s\r\n", #data, data) or data
-  local ok, write_err = pcall(function()
-    self._connection:write(payload, function(err)
+  local is_uv = type(self._connection) == "userdata"
+  local ok, write_req, write_err = pcall(function()
+    return self._connection:write(payload, function(err)
       if on_done then
         on_done(err)
       end
@@ -217,7 +226,13 @@ function HTTPResponse:write_chunk_nonblocking(data, on_done)
 
   if not ok then
     if on_done then
-      on_done(tostring(write_err))
+      on_done(tostring(write_req))
+    end
+    return false
+  end
+  if is_uv and not write_req then
+    if on_done then
+      on_done(tostring(write_err or "write failed"))
     end
     return false
   end
@@ -260,7 +275,21 @@ function HTTPResponse:end_stream()
   self._stream_closed = true
 
   local socket = self._connection
+  local finished = false
+  local drain_timer = nil
+
   local function finish()
+    if finished then
+      return
+    end
+    finished = true
+    if drain_timer and not drain_timer:is_closing() then
+      pcall(function()
+        drain_timer:stop()
+      end)
+      drain_timer:close()
+    end
+    drain_timer = nil
     if self._on_stream_close then
       local cb = self._on_stream_close
       self._on_stream_close = nil
@@ -272,13 +301,19 @@ function HTTPResponse:end_stream()
   end
 
   if self._chunked and not socket:is_closing() and (not socket.is_writable or socket:is_writable()) then
-    local ok = pcall(function()
-      socket:write("0\r\n\r\n", function()
+    local is_uv = type(socket) == "userdata"
+    local ok, write_req = pcall(function()
+      return socket:write("0\r\n\r\n", function()
         finish()
       end)
     end)
-    if not ok then
+    if not ok or (is_uv and not write_req) then
       finish()
+    elseif is_uv and not finished then
+      drain_timer = vim.uv.new_timer()
+      if drain_timer then
+        drain_timer:start(2000, 0, finish)
+      end
     end
   else
     finish()

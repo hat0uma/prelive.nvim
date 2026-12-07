@@ -7,18 +7,24 @@ local DEFAULT_MIN_INTERVAL = 150
 local DEFAULT_MAX_INTERVAL = 1000
 local DEFAULT_DEBOUNCE_MS = 50
 local MAX_MISSING_TICKS = 50
+local DEFAULT_MAX_WATCH_FILES = 512
+local DEFAULT_MAX_MISSING_FILES = 64
 
 --- @class prelive.WatcherOpts
 --- @field mode? "hybrid" | "poll"
 --- @field interval? integer
 --- @field max_interval? integer
 --- @field debounce_ms? integer
+--- @field max_files? integer
+--- @field max_missing_files? integer
 
 --- @class prelive.WatchEntry
 --- @field stat? uv.fs_stat.result
 --- @field in_flight boolean
 --- @field initialized boolean
+--- @field recheck boolean
 --- @field missing_ticks integer
+--- @field order integer
 --- @field dir string
 --- @field basename string
 
@@ -28,6 +34,10 @@ local MAX_MISSING_TICKS = 50
 --- @field _max_interval integer
 --- @field _current_interval integer
 --- @field _debounce_ms integer
+--- @field _max_files integer
+--- @field _max_missing_files integer
+--- @field _order_seq integer
+--- @field _revision integer
 --- @field _timer uv.uv_timer_t?
 --- @field _debounce_timer uv.uv_timer_t?
 --- @field _watch_files table<string, prelive.WatchEntry>
@@ -79,6 +89,10 @@ function Watcher:new(interval_or_opts, extra_opts)
     _max_interval = max_interval,
     _current_interval = interval,
     _debounce_ms = opts.debounce_ms or opts.debounce or DEFAULT_DEBOUNCE_MS,
+    _max_files = opts.max_files or DEFAULT_MAX_WATCH_FILES,
+    _max_missing_files = opts.max_missing_files or DEFAULT_MAX_MISSING_FILES,
+    _order_seq = 0,
+    _revision = 0,
     _timer = vim.uv.new_timer(),
     _debounce_timer = vim.uv.new_timer(),
     _watch_files = {},
@@ -118,6 +132,35 @@ function Watcher:suppress(file, duration_ms)
   self._suppress_until[norm] = vim.uv.hrtime() + (duration_ms * 1e6)
 end
 
+--- Evict oldest watched entries when total or missing entry limits are exceeded.
+--- @param only_missing boolean
+--- @param limit integer
+function Watcher:_evict_excess(only_missing, limit)
+  local count = 0
+  local oldest_file, oldest_order = nil, math.huge
+  local oldest_missing_file, oldest_missing_order = nil, math.huge
+  for f, entry in pairs(self._watch_files) do
+    local is_missing = entry.initialized and entry.stat == nil
+    if not only_missing or is_missing then
+      count = count + 1
+      if entry.order < oldest_order then
+        oldest_order = entry.order
+        oldest_file = f
+      end
+      if is_missing and entry.order < oldest_missing_order then
+        oldest_missing_order = entry.order
+        oldest_missing_file = f
+      end
+    end
+  end
+  if count >= limit then
+    local victim = oldest_missing_file or oldest_file
+    if victim then
+      self:remove_watch_file(victim)
+    end
+  end
+end
+
 --- Add a file to watch.
 --- @param file string
 function Watcher:add_watch_file(file)
@@ -127,17 +170,25 @@ function Watcher:add_watch_file(file)
   end
 
   file = util.normalize_dir(file)
-  if self._watch_files[file] then
+  local existing = self._watch_files[file]
+  if existing then
+    self._order_seq = self._order_seq + 1
+    existing.order = self._order_seq
     return
   end
 
+  self:_evict_excess(false, self._max_files)
+
   local dir = vim.fs.dirname(file)
   local basename = vim.fs.basename(file)
+  self._order_seq = self._order_seq + 1
   local entry = {
     stat = nil,
     in_flight = true,
     initialized = false,
+    recheck = false,
     missing_ticks = 0,
+    order = self._order_seq,
     dir = dir,
     basename = basename,
   }
@@ -151,6 +202,13 @@ function Watcher:add_watch_file(file)
     entry.stat = stat
     entry.in_flight = false
     entry.initialized = true
+    if stat == nil then
+      self:_evict_excess(true, self._max_missing_files + 1)
+    end
+    if entry.recheck and self._watch_files[file] == entry then
+      entry.recheck = false
+      self:_check_file(file, entry, false)
+    end
   end)
 
   if self._mode == "hybrid" then
@@ -293,11 +351,13 @@ function Watcher:_on_poll_tick()
   self:_schedule_next_poll(false)
 end
 
-function Watcher:_check_file(file, entry, is_poll)
+function Watcher:_check_file(file, entry, _is_poll)
   if entry.in_flight or not entry.initialized then
+    entry.recheck = true
     return
   end
   entry.in_flight = true
+  entry.recheck = false
 
   vim.uv.fs_stat(file, function(_, stat)
     if self._closed or self._watch_files[file] ~= entry then
@@ -310,16 +370,21 @@ function Watcher:_check_file(file, entry, is_poll)
       if entry.stat ~= nil then
         entry.stat = nil
         self:_enqueue_change(file)
-      elseif is_poll and entry.missing_ticks >= MAX_MISSING_TICKS then
+      elseif entry.missing_ticks >= MAX_MISSING_TICKS then
         self:remove_watch_file(file)
+        return
       end
-      return
+    else
+      entry.missing_ticks = 0
+      if self:_is_modified(entry.stat, stat) then
+        entry.stat = stat
+        self:_enqueue_change(file)
+      end
     end
 
-    entry.missing_ticks = 0
-    if self:_is_modified(entry.stat, stat) then
-      entry.stat = stat
-      self:_enqueue_change(file)
+    if entry.recheck and self._watch_files[file] == entry then
+      entry.recheck = false
+      self:_check_file(file, entry, false)
     end
   end)
 end
@@ -339,9 +404,10 @@ function Watcher:_enqueue_change(file)
   if not self._debounce_timer or self._debounce_timer:is_closing() then
     return
   end
+  local rev = self._revision
   self._debounce_timer:stop()
   self._debounce_timer:start(self._debounce_ms, 0, function()
-    if self._closed then
+    if self._closed or self._revision ~= rev then
       return
     end
     local changed = {}
@@ -353,7 +419,7 @@ function Watcher:_enqueue_change(file)
     if #changed > 0 and self._callback then
       local cb = self._callback
       vim.schedule(function()
-        if not self._closed then
+        if not self._closed and self._revision == rev then
           cb(changed[1], changed)
         end
       end)
@@ -363,6 +429,7 @@ end
 
 --- Clear all watched files and directory handles without stopping the watcher.
 function Watcher:clear()
+  self._revision = self._revision + 1
   self._watch_files = {}
   self._poll_fallback_files = {}
   self._pending_changes = {}

@@ -379,10 +379,8 @@ describe("PreLive generic primitive extensions (morph, broadcast, set_root, dir 
     local p2 = s2._instance:get_bound_port()
     local u2 = assert(s2:add_directory(tmp_dir, false))
     local id2 = u2:match("/static/(%d+)/")
-    local page = http_request(
-      p2,
-      ("GET /static/%s/ HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nConnection: close\r\n\r\n"):format(id2, p2)
-    )
+    local page =
+      http_request(p2, ("GET /static/%s/ HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nConnection: close\r\n\r\n"):format(id2, p2))
     assert.is_nil(page:find("http://insecure.example", 1, true))
     assert.is_truthy(page:find('data-mermaid-src="/__prelive/mermaid.min.js"', 1, true))
 
@@ -425,5 +423,141 @@ describe("PreLive generic primitive extensions (morph, broadcast, set_root, dir 
 
     s:close()
     vim.fn.delete(base, "rf")
+  end)
+
+  it("should prevent static HTML reload loop, rewrite root-relative markdown URLs, and enforce fragment CSP", function()
+    local tmp = vim.fn.tempname()
+    vim.fn.mkdir(tmp, "p")
+    vim.fn.writefile(
+      { "<!DOCTYPE html><html><head></head><body><p>hi</p></body></html>" },
+      vim.fs.joinpath(tmp, "index.html")
+    )
+    vim.fn.writefile(
+      { "# Doc", "", "[Docs](/docs/a.md)", "", "![Img](/assets/a.png)" },
+      vim.fs.joinpath(tmp, "c++#notes.md")
+    )
+
+    local cfg = vim.deepcopy(config.defaults)
+    cfg.markdown.live_buffer_sync = false
+    local s = PreLiveServer:new("localhost", 0, cfg)
+    assert.is_true(s:start_serve())
+    local p = s._instance:get_bound_port()
+    local url = assert(s:add_directory(tmp, true))
+    local id = assert(url:match("/static/(%d+)/"))
+
+    -- 1. H1: Static HTML ETag must change when generation bumps (no infinite 304 reload loop)
+    local h1 = http_request(
+      p,
+      ("GET /static/%s/index.html HTTP/1.1\r\nHost: localhost:%d\r\nConnection: close\r\n\r\n"):format(id, p)
+    )
+    assert.is_truthy(h1:find("HTTP/1.1 200", 1, true))
+    assert.is_truthy(h1:find('data-gen="0"', 1, true))
+    local etag0 = assert(h1:match("ETag: ([^\r\n]+)"))
+
+    s:_broadcast_reload(tonumber(id))
+    local h2 = http_request(
+      p,
+      ("GET /static/%s/index.html HTTP/1.1\r\nHost: localhost:%d\r\nIf-None-Match: %s\r\nConnection: close\r\n\r\n"):format(
+        id,
+        p,
+        etag0
+      )
+    )
+    assert.is_truthy(h2:find("HTTP/1.1 200", 1, true))
+    assert.is_truthy(h2:find('data-gen="1"', 1, true))
+
+    -- 2. M1 + L1 + L2: Literal `+` and encoded `#` in Markdown path + root-relative href/src rewrite
+    local md_page = http_request(
+      p,
+      ("GET /static/%s/c++%%23notes.md HTTP/1.1\r\nHost: localhost:%d\r\nConnection: close\r\n\r\n"):format(id, p)
+    )
+    assert.is_truthy(md_page:find("HTTP/1.1 200", 1, true))
+    assert.is_truthy(md_page:find(('href="/static/%s/docs/a.md"'):format(id), 1, true))
+    assert.is_truthy(md_page:find(('src="/static/%s/assets/a.png"'):format(id), 1, true))
+    assert.is_truthy(
+      md_page:find(('data-fragment-url="/static/%s/c%%2B%%2B%%23notes.md?fragment=1"'):format(id), 1, true)
+    )
+
+    -- 3. Fragment response must carry strict Markdown CSP and X-PreLive-Fragment header
+    local frag = http_request(
+      p,
+      ("GET /static/%s/c++%%23notes.md?fragment=1 HTTP/1.1\r\nHost: localhost:%d\r\nConnection: close\r\n\r\n"):format(
+        id,
+        p
+      )
+    )
+    assert.is_truthy(frag:find("HTTP/1.1 200", 1, true))
+    assert.is_truthy(frag:find("X-Prelive-Fragment: 1", 1, true))
+    assert.is_truthy(frag:find("default-src 'none'", 1, true))
+    assert.is_truthy(frag:find("script-src 'self'", 1, true))
+
+    -- 4. HEAD on built-in assets must return 200 OK with empty body
+    for _, asset_path in ipairs({
+      "/__prelive/reload.js",
+      "/__prelive/md.css",
+      "/__prelive/md.js",
+      "/__prelive/mermaid.min.js",
+    }) do
+      local head_res =
+        http_request(p, ("HEAD %s HTTP/1.1\r\nHost: localhost:%d\r\nConnection: close\r\n\r\n"):format(asset_path, p))
+      assert.is_truthy(head_res:find("HTTP/1.1 200", 1, true), "expected 200 on HEAD " .. asset_path)
+      local body = head_res:match("\r\n\r\n(.*)$") or ""
+      assert.are_equal("", body, "HEAD response body must be empty for " .. asset_path)
+    end
+
+    -- 5. M2: attach_buffer with live_buffer_sync = false must not freeze stale snapshot
+    local buf = vim.api.nvim_create_buf(false, false)
+    local md_file = vim.fs.joinpath(tmp, "live_off.md")
+    vim.fn.writefile({ "# V1" }, md_file)
+    vim.api.nvim_buf_set_name(buf, md_file)
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "# V1" })
+    s:attach_buffer(tmp, buf)
+    vim.fn.writefile({ "# V2 FROM DISK" }, md_file)
+    local disk_res = http_request(
+      p,
+      ("GET /static/%s/live_off.md?fragment=1 HTTP/1.1\r\nHost: localhost:%d\r\nConnection: close\r\n\r\n"):format(
+        id,
+        p
+      )
+    )
+    assert.is_truthy(disk_res:find("V2 FROM DISK", 1, true))
+    pcall(vim.api.nvim_buf_delete, buf, { force = true })
+
+    s:close()
+    vim.fn.delete(tmp, "rf")
+  end)
+
+  it("should invalidate same-size file ETag across set_root() and bracket IPv6 URLs", function()
+    local url_a = assert(prelive.go(root_a, "index.html", { open = false, watch = false }))
+    local port = assert(prelive._server._instance:get_bound_port())
+    local dir_id = assert(url_a:match("/static/(%d+)/"))
+
+    local res_a = http_request(
+      port,
+      ("GET /static/%s/index.html HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nConnection: close\r\n\r\n"):format(dir_id, port)
+    )
+    local etag_a = assert(res_a:match("ETag: ([^\r\n]+)"))
+
+    assert.is_true(prelive.set_root(root_a, root_b))
+    local res_b = http_request(
+      port,
+      ("GET /static/%s/index.html HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nIf-None-Match: %s\r\nConnection: close\r\n\r\n"):format(
+        dir_id,
+        port,
+        etag_a
+      )
+    )
+    assert.is_truthy(res_b:find("HTTP/1.1 200", 1, true))
+    assert.is_truthy(res_b:find("Version B", 1, true))
+
+    -- IPv6 URL formatting
+    local cfg = vim.deepcopy(config.defaults)
+    cfg.markdown.live_buffer_sync = false
+    local s6 = PreLiveServer:new("::1", 0, cfg)
+    if s6:start_serve() then
+      local u6 = assert(s6:add_directory(root_a, false))
+      assert.is_truthy(u6:match("^http://%[::1%]:%d+/static/%d+/$"))
+      s6:close()
+    end
   end)
 end)

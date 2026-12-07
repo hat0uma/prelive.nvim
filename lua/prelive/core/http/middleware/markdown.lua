@@ -87,7 +87,7 @@ return function(path, rootdir, opts)
       return
     end
 
-    local real_root = get_real_root()
+    local real_root = req._root_snapshot or get_real_root()
     if not real_root then
       donext(req, res)
       return
@@ -126,7 +126,7 @@ return function(path, rootdir, opts)
       local stat = fs_stat_async(thread, abs_path)
       if stat and stat.type == "directory" then
         if not vim.endswith(req.path, "/") then
-          local loc = req.path .. "/" .. (req.query ~= "" and ("?" .. req.query) or "")
+          local loc = util.encode_url_path(req.path) .. "/" .. (req.query ~= "" and ("?" .. req.query) or "")
           res.headers:set("Location", loc)
           res:write_header(status.FOUND)
           return
@@ -179,16 +179,24 @@ return function(path, rootdir, opts)
     local body, etag, err = opts.provider(target_file, mode, {
       path_prefix = path,
       directory_id = opts.directory_id,
-      request_path = req.path,
+      request_path = util.encode_url_path(req.path),
+      root_dir = real_root,
+      follow_symlinks = follow_symlinks,
     })
 
     if not body then
-      res:write_header(err == "NOT_FOUND" and status.NOT_FOUND or status.INTERNAL_SERVER_ERROR)
+      res:write_header(
+        err == "FORBIDDEN" and status.FORBIDDEN
+          or (err == "NOT_FOUND" and status.NOT_FOUND or status.INTERNAL_SERVER_ERROR)
+      )
       return
     end
 
     res.headers:set("Cache-Control", "no-cache")
-    if mode == "full" and opts.csp and opts.csp ~= "" then
+    if mode == "fragment" then
+      res.headers:set("X-Prelive-Fragment", "1")
+    end
+    if (mode == "full" or mode == "fragment") and opts.csp and opts.csp ~= "" then
       res.headers:set("Content-Security-Policy", opts.csp)
     end
 

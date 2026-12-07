@@ -9,19 +9,23 @@ local DEFAULT_DEBOUNCE_MS = 80
 local DEFAULT_CURSOR_DEBOUNCE_MS = 50
 
 --- Rewrite root-relative href/src (`/assets/...`) to include `path_prefix` (`/static/<id>/...`).
+--- Uses separate `href` and `src` patterns because Lua patterns do not support `|` alternation.
 --- @param html string
 --- @param path_prefix string
 --- @return string
 local function rewrite_root_relative_urls(html, path_prefix)
   local prefix = path_prefix:gsub("/$", "")
-  return (
-    html:gsub('([%s])(href|src)="/([^/][^"]*)"', function(sp, attr, rel)
-      if vim.startswith("/" .. rel, path_prefix) then
+  local function rewrite_attr(attr)
+    return function(sp, rel)
+      if vim.startswith("/" .. rel, path_prefix) or vim.startswith("/" .. rel, "/__prelive/") then
         return string.format('%s%s="/%s"', sp, attr, rel)
       end
       return string.format('%s%s="%s/%s"', sp, attr, prefix, rel)
-    end)
-  )
+    end
+  end
+  html = (html:gsub('([%s])href="/([^/][^"]*)"', rewrite_attr("href")))
+  html = (html:gsub('([%s])src="/([^/][^"]*)"', rewrite_attr("src")))
+  return html
 end
 
 local function safe_close_timer(timer)
@@ -33,27 +37,52 @@ local function safe_close_timer(timer)
   end
 end
 
---- @async Read a file from disk asynchronously in chunks.
+--- @async Read a file from disk asynchronously in chunks with handle-bound metadata and containment check.
 --- @param abs_path string
+--- @param root_dir? string
+--- @param follow_symlinks? boolean
 --- @return string? raw
 --- @return string? fingerprint
 --- @return string? err
-local function read_disk_async(abs_path)
+local function read_disk_async(abs_path, root_dir, follow_symlinks)
   local thread = coroutine.running()
-  vim.uv.fs_stat(abs_path, function(_, stat)
-    coroutine.resume(thread, stat)
-  end)
-  local stat = coroutine.yield() --- @type uv.fs_stat.result?
-  if not stat or stat.type ~= "file" then
-    return nil, nil, "NOT_FOUND"
-  end
-
   vim.uv.fs_open(abs_path, "r", 438, function(_, fd)
     coroutine.resume(thread, fd)
   end)
   local fd = coroutine.yield() --- @type integer?
   if type(fd) ~= "number" then
-    return nil, nil, "IO_ERROR"
+    return nil, nil, "NOT_FOUND"
+  end
+
+  vim.uv.fs_fstat(fd, function(_, stat)
+    coroutine.resume(thread, stat)
+  end)
+  local stat = coroutine.yield() --- @type uv.fs_stat.result?
+  if not stat or stat.type ~= "file" then
+    vim.uv.fs_close(fd, function() end)
+    return nil, nil, "NOT_FOUND"
+  end
+
+  if root_dir and not follow_symlinks then
+    vim.uv.fs_realpath(abs_path, function(_, real_after)
+      coroutine.resume(thread, real_after)
+    end)
+    local real_after = coroutine.yield() --- @type string?
+    local post_stat = nil
+    if real_after then
+      vim.uv.fs_stat(real_after, function(_, st)
+        coroutine.resume(thread, st)
+      end)
+      post_stat = coroutine.yield()
+    end
+    if
+      not real_after
+      or not util.relative_path(util.normalize_dir(real_after), root_dir, true)
+      or (post_stat and stat.ino and post_stat.ino and (post_stat.ino ~= stat.ino or post_stat.dev ~= stat.dev))
+    then
+      vim.uv.fs_close(fd, function() end)
+      return nil, nil, "FORBIDDEN"
+    end
   end
 
   local chunks = {}
@@ -77,8 +106,9 @@ local function read_disk_async(abs_path)
   vim.uv.fs_close(fd, function() end)
 
   local raw = #chunks == 1 and chunks[1] or table.concat(chunks)
+  local sec = stat.mtime and stat.mtime.sec or 0
   local nsec = stat.mtime and stat.mtime.nsec or 0
-  local fp = string.format("disk:%d:%d:%d", stat.mtime.sec, nsec, stat.size)
+  local fp = string.format("disk:%d:%d:%d:%s", sec, nsec, stat.size, tostring(stat.ino or 0))
   return raw, fp, nil
 end
 
@@ -115,6 +145,7 @@ function MarkdownService:new(opts)
       mermaid = { enabled = true, src = nil },
     },
     _buffers = {},
+    _buf_paths = {},
     _cache = {},
     _access_seq = 0,
     _augroup = nil,
@@ -134,32 +165,59 @@ function MarkdownService.render(text, opts)
   return parser.render(text, opts)
 end
 
+--- Remove any stored buffer entry previously associated with `bufnr`.
+--- @param bufnr integer
+function MarkdownService:_clear_buffer_entry(bufnr)
+  local prev_path = self._buf_paths[bufnr]
+  if prev_path then
+    local existing = self._buffers[prev_path]
+    if existing and existing.bufnr == bufnr then
+      self._buffers[prev_path] = nil
+    end
+    self._buf_paths[bufnr] = nil
+  end
+end
+
 --- Push-sync a Neovim buffer into the fast-event-safe in-memory store.
 --- @param bufnr integer
 --- @param notify boolean
 --- @param is_saved? boolean
 function MarkdownService:sync_buffer(bufnr, notify, is_saved)
+  if not self._opts.live_buffer_sync then
+    return
+  end
   if not vim.api.nvim_buf_is_valid(bufnr) then
     return
   end
   local name = vim.api.nvim_buf_get_name(bufnr)
   if name == "" or not util.is_markdown_file(name, self._opts.extensions) then
+    self:_clear_buffer_entry(bufnr)
     return
   end
 
   local abs_path = util.normalize_dir(vim.uv.fs_realpath(name) or name)
-  local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
-  local content = table.concat(lines, "\n")
-  local tick = vim.api.nvim_buf_get_changedtick(bufnr)
+  if self._buf_paths[bufnr] and self._buf_paths[bufnr] ~= abs_path then
+    self:_clear_buffer_entry(bufnr)
+  end
 
-  self._buffers[abs_path] = {
-    bufnr = bufnr,
-    tick = tick,
-    modified = vim.bo[bufnr].modified,
-    content = content,
-    hash = parser.hash(content),
-  }
-  self._cache[abs_path] = nil
+  local is_modified = vim.bo[bufnr].modified
+  if is_modified then
+    local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
+    local content = table.concat(lines, "\n")
+    local tick = vim.api.nvim_buf_get_changedtick(bufnr)
+    self._buffers[abs_path] = {
+      bufnr = bufnr,
+      tick = tick,
+      modified = true,
+      content = content,
+      hash = parser.hash(content),
+    }
+    self._buf_paths[bufnr] = abs_path
+  else
+    -- Clean buffer: drop in-memory snapshot so disk remains authoritative (picks up external edits)
+    self:_clear_buffer_entry(bufnr)
+  end
+  self:invalidate(abs_path)
 
   if notify and self._on_buffer_change then
     self._on_buffer_change(abs_path, is_saved == true)
@@ -171,7 +229,8 @@ function MarkdownService:attach_autocmds()
   if self._augroup or not self._opts.live_buffer_sync then
     return
   end
-  self._augroup = vim.api.nvim_create_augroup("PreliveMarkdownSync", { clear = true })
+  local group_name = "PreliveMarkdownSync_" .. tostring(self):gsub("[^%w_]", "_")
+  self._augroup = vim.api.nvim_create_augroup(group_name, { clear = true })
   local debounce_ms = self._opts.live_sync_debounce or DEFAULT_DEBOUNCE_MS
 
   local function debounced_sync(bufnr)
@@ -235,9 +294,17 @@ function MarkdownService:attach_autocmds()
   end
 
   local patterns = {}
+  local seen_pat = {}
   local exts = self._opts.extensions or { "md", "markdown", "mkd" }
   for i = 1, #exts do
-    patterns[i] = "*." .. exts[i]:gsub("^%.", "")
+    local clean = exts[i]:gsub("^%.", "")
+    for _, variant in ipairs({ clean:lower(), clean:upper() }) do
+      local pat = "*." .. variant
+      if not seen_pat[pat] then
+        seen_pat[pat] = true
+        patterns[#patterns + 1] = pat
+      end
+    end
   end
 
   vim.api.nvim_create_autocmd({ "TextChanged", "TextChangedI" }, {
@@ -248,7 +315,7 @@ function MarkdownService:attach_autocmds()
     end,
   })
 
-  vim.api.nvim_create_autocmd({ "BufEnter", "BufWritePost" }, {
+  vim.api.nvim_create_autocmd({ "BufEnter", "BufWritePost", "BufFilePost" }, {
     group = self._augroup,
     pattern = patterns,
     callback = function(ev)
@@ -273,17 +340,22 @@ function MarkdownService:attach_autocmds()
 
   vim.api.nvim_create_autocmd({ "BufUnload", "BufDelete" }, {
     group = self._augroup,
-    pattern = patterns,
     callback = function(ev)
       safe_close_timer(self._debounce_timers[ev.buf])
       safe_close_timer(self._cursor_timers[ev.buf])
       self._debounce_timers[ev.buf] = nil
       self._cursor_timers[ev.buf] = nil
       self._last_cursor_line[ev.buf] = nil
-      if ev.file and ev.file ~= "" then
-        local abs_path = util.normalize_dir(vim.uv.fs_realpath(ev.file) or ev.file)
+      local prev = self._buf_paths[ev.buf]
+      self:_clear_buffer_entry(ev.buf)
+      if prev then
+        self:invalidate(prev)
+      end
+      local buf_name = vim.api.nvim_buf_is_valid(ev.buf) and vim.api.nvim_buf_get_name(ev.buf) or (ev.file or "")
+      if buf_name ~= "" then
+        local abs_path = util.normalize_dir(vim.uv.fs_realpath(buf_name) or buf_name)
         self._buffers[abs_path] = nil
-        self._cache[abs_path] = nil
+        self:invalidate(abs_path)
       end
     end,
   })
@@ -297,7 +369,13 @@ function MarkdownService:attach_autocmds()
 end
 
 function MarkdownService:invalidate(abs_path)
-  self._cache[util.normalize_dir(abs_path)] = nil
+  local norm = util.normalize_dir(abs_path)
+  local suffix = "\0" .. norm
+  for k in pairs(self._cache) do
+    if k == norm or vim.endswith(k, suffix) then
+      self._cache[k] = nil
+    end
+  end
 end
 
 function MarkdownService:_evict_if_needed()
@@ -321,7 +399,10 @@ function MarkdownService:create_provider(get_generation)
   --- @async
   return function(abs_path, mode, ctx)
     abs_path = util.normalize_dir(abs_path)
-    local buf_entry = self._buffers[abs_path]
+    local buf_entry = self._opts.live_buffer_sync and self._buffers[abs_path] or nil
+    if buf_entry and not buf_entry.modified then
+      buf_entry = nil
+    end
 
     local raw, fingerprint, etag_base
     if buf_entry then
@@ -330,7 +411,7 @@ function MarkdownService:create_provider(get_generation)
       etag_base = buf_entry.hash
     else
       local err
-      raw, fingerprint, err = read_disk_async(abs_path)
+      raw, fingerprint, err = read_disk_async(abs_path, ctx.root_dir, ctx.follow_symlinks)
       if not raw then
         return nil, nil, err
       end
@@ -341,7 +422,8 @@ function MarkdownService:create_provider(get_generation)
       return raw, string.format('"%s:raw"', etag_base), nil
     end
 
-    local cached = self._cache[abs_path]
+    local cache_key = (ctx.path_prefix or "") .. "\0" .. abs_path
+    local cached = self._cache[cache_key]
     if not cached or cached.fingerprint ~= fingerprint then
       self:_evict_if_needed()
       local mermaid_enabled = self._opts.mermaid and self._opts.mermaid.enabled ~= false
@@ -359,7 +441,7 @@ function MarkdownService:create_provider(get_generation)
         etag_base = etag_base,
         last_access = 0,
       }
-      self._cache[abs_path] = cached
+      self._cache[cache_key] = cached
     end
 
     self._access_seq = self._access_seq + 1
@@ -377,13 +459,16 @@ function MarkdownService:create_provider(get_generation)
     if self._opts.mermaid and self._opts.mermaid.enabled ~= false then
       local configured = self._opts.mermaid.src
       if type(configured) == "string" and configured ~= "" then
-        if configured:match("^https://") then
+        if template.extract_https_origin(configured) then
           mermaid_src = configured
-        elseif configured:match("^[%a][%w%+%-%.]*://") then
+        elseif configured:match("^[%a][%w%+%-%.]*://") or configured:match("^https://") then
           if not self._warned_insecure_mermaid then
             self._warned_insecure_mermaid = true
             vim.schedule(function()
-              log.warn("Ignoring non-HTTPS mermaid.src URL '%s'; falling back to bundled offline Mermaid.", configured)
+              log.warn(
+                "Ignoring invalid or non-HTTPS mermaid.src URL '%s'; falling back to bundled offline Mermaid.",
+                configured
+              )
             end)
           end
           mermaid_src = template.MERMAID_JS_PATH
@@ -395,6 +480,7 @@ function MarkdownService:create_provider(get_generation)
       end
     end
 
+    local doc_path = ctx.root_dir and util.relative_path(abs_path, ctx.root_dir, false) or nil
     local full_html = template.render_page({
       title = basename,
       body_html = cached.fragment,
@@ -404,6 +490,7 @@ function MarkdownService:create_provider(get_generation)
       theme = self._opts.theme,
       sync_scroll = self._opts.sync_scroll,
       mermaid_src = mermaid_src,
+      doc_path = doc_path,
     })
 
     return full_html, string.format('"%s:full"', cached.etag_base), nil
@@ -425,6 +512,7 @@ function MarkdownService:close()
   self._cursor_timers = {}
   self._last_cursor_line = {}
   self._buffers = {}
+  self._buf_paths = {}
   self._cache = {}
 end
 

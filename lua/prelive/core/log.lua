@@ -232,11 +232,19 @@ end
 --- Write a record to notify.
 --- @param record prelive.log.Record
 function NotifyHandler:write(record)
-  local log = self._formatter:format(record)
-  self._last_notification = vim.notify(log, record.level, {
-    title = self._options.title,
-    replace = self._last_notification,
-  })
+  local log_msg = self._formatter:format(record)
+  local level = record.level
+  local function emit()
+    self._last_notification = vim.notify(log_msg, level, {
+      title = self._options.title,
+      replace = self._last_notification,
+    })
+  end
+  if vim.in_fast_event and vim.in_fast_event() then
+    vim.schedule(emit)
+  else
+    emit()
+  end
 end
 
 --- Close the handler.

@@ -6,7 +6,13 @@ import vm from "node:vm";
 const clientJsCode = fs.readFileSync(path.resolve("assets/markdown/client.js"), "utf8");
 
 // Minimal DOM & Browser Environment Mock capable of executing assets/markdown/client.js directly
-function createMockBrowser({ bodyHtml = "", mermaidSrc = "/__prelive/mermaid.min.js", initialTheme = "" } = {}) {
+function createMockBrowser({
+  bodyHtml = "",
+  mermaidSrc = "/__prelive/mermaid.min.js",
+  initialTheme = "",
+  docPath = "doc.md",
+  failFirstScriptLoad = false,
+} = {}) {
   const listeners = new Map();
   let nextSeq = 1;
 
@@ -253,9 +259,10 @@ function createMockBrowser({ bodyHtml = "", mermaidSrc = "/__prelive/mermaid.min
 
   if (initialTheme) doc.documentElement.dataset.theme = initialTheme;
   doc.body.setAttribute("id", "prelive-root");
-  doc.body.setAttribute("data-events-url", "/events/1");
+  doc.body.setAttribute("data-events-url", "/events/1?gen=0");
   doc.body.setAttribute("data-fragment-url", "/static/1/doc.md?fragment=1");
   doc.body.setAttribute("data-mermaid-src", mermaidSrc);
+  doc.body.setAttribute("data-doc-path", docPath);
 
   const article = new MockElement("article");
   article.setAttribute("id", "markdown-body");
@@ -294,10 +301,16 @@ function createMockBrowser({ bodyHtml = "", mermaidSrc = "/__prelive/mermaid.min
   };
 
   const storage = new Map();
+  let scrollCalls = [];
+  let esCreatedUrls = [];
+  let esClosedCount = 0;
+  let fetchErrorOnce = false;
   const win = {
     scrollY: 0,
     innerHeight: 800,
-    scrollTo: () => {},
+    scrollTo: (arg) => {
+      scrollCalls.push(arg);
+    },
     scrollBy: () => {},
     localStorage: {
       getItem: (k) => (storage.has(k) ? storage.get(k) : null),
@@ -317,15 +330,22 @@ function createMockBrowser({ bodyHtml = "", mermaidSrc = "/__prelive/mermaid.min
     addEventListener: () => {},
   };
 
-  // Intercept <script> append to doc.head so we can test lazy loading
+  // Intercept <script> append to doc.head so we can test lazy loading & recovery
+  let scriptAttempt = 0;
   const origHeadAppend = doc.head.appendChild.bind(doc.head);
   doc.head.appendChild = (el) => {
     origHeadAppend(el);
     if (el.tagName === "SCRIPT") {
+      scriptAttempt += 1;
       loadedScripts.push(el.getAttribute("src"));
+      const shouldFail = failFirstScriptLoad && scriptAttempt === 1;
       queueMicrotask(() => {
-        win.mermaid = mockMermaid;
-        el.dispatchEvent("load");
+        if (shouldFail) {
+          el.dispatchEvent("load"); // simulate script loaded without setting window.mermaid
+        } else {
+          win.mermaid = mockMermaid;
+          el.dispatchEvent("load");
+        }
       });
     }
     return el;
@@ -334,6 +354,7 @@ function createMockBrowser({ bodyHtml = "", mermaidSrc = "/__prelive/mermaid.min
   class MockEventSource {
     constructor(url) {
       this.url = url;
+      esCreatedUrls.push(url);
       this._ev = new Map();
       esInstance = this;
     }
@@ -344,7 +365,9 @@ function createMockBrowser({ bodyHtml = "", mermaidSrc = "/__prelive/mermaid.min
     emit(type, data = {}) {
       for (const fn of this._ev.get(type) || []) fn(data);
     }
-    close() {}
+    close() {
+      esClosedCount += 1;
+    }
   }
 
   class MockDOMParser {
@@ -355,6 +378,7 @@ function createMockBrowser({ bodyHtml = "", mermaidSrc = "/__prelive/mermaid.min
     }
   }
 
+  let lastRequestHeaders = null;
   const context = {
     window: win,
     document: doc,
@@ -365,12 +389,22 @@ function createMockBrowser({ bodyHtml = "", mermaidSrc = "/__prelive/mermaid.min
     navigator: {},
     requestAnimationFrame: (cb) => setTimeout(cb, 0),
     cancelAnimationFrame: (id) => clearTimeout(id),
-    fetch: async () => ({
-      ok: true,
-      status: 200,
-      headers: { get: () => `"etag-${nextSeq++}"` },
-      text: async () => currentFragmentHtml,
-    }),
+    fetch: async (_url, opts) => {
+      lastRequestHeaders = opts?.headers || {};
+      const tag = `"etag-${nextSeq++}"`;
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: (k) => (k === "ETag" ? tag : null) },
+        text: async () => {
+          if (fetchErrorOnce) {
+            fetchErrorOnce = false;
+            throw new Error("network aborted mid-body");
+          }
+          return currentFragmentHtml;
+        },
+      };
+    },
     setTimeout,
     clearTimeout,
   };
@@ -380,15 +414,33 @@ function createMockBrowser({ bodyHtml = "", mermaidSrc = "/__prelive/mermaid.min
 
   return {
     article,
+    doc,
     themeBtn,
+    mockMermaid,
     loadedScripts,
     renderCalls,
+    scrollCalls,
+    esCreatedUrls,
+    getEsClosedCount: () => esClosedCount,
+    getLastRequestHeaders: () => lastRequestHeaders,
+    failNextFetchText: () => {
+      fetchErrorOnce = true;
+    },
+    emitEvent: async (type, data) => {
+      esInstance.emit(type, data);
+      await new Promise((r) => setTimeout(r, 25));
+    },
+    setHidden: async (hidden) => {
+      doc.hidden = hidden;
+      for (const fn of listeners.get("visibilitychange") || []) fn();
+      await new Promise((r) => setTimeout(r, 25));
+    },
     setMermaidImpl: (fn) => {
       mermaidRenderImpl = fn;
     },
-    pushUpdate: async (newHtml) => {
+    pushUpdate: async (newHtml, gen) => {
       currentFragmentHtml = newHtml;
-      esInstance.emit("reload");
+      esInstance.emit("reload", gen !== undefined ? { data: String(gen) } : {});
       await new Promise((r) => setTimeout(r, 25));
     },
     clickTheme: async () => {
@@ -552,7 +604,44 @@ async function runTests() {
     assert.equal(plainDiv2.textContent, "recovered plain div");
   }
 
-  console.log("PASS: All 7 client.js Mermaid & DOM morphing integration scenarios passed!");
+  // 8. Mermaid suppressErrorRendering, failed script load cleanup/recovery, cursor doc scoping, ETag commit, visibility SSE
+  {
+    const b = createMockBrowser({
+      bodyHtml: '<div class="prelive-mermaid" data-source-line="1"><pre class="mermaid">graph TD; A--&gt;B</pre></div>',
+      docPath: "docs/a.md",
+      failFirstScriptLoad: true,
+    });
+    await new Promise((r) => setTimeout(r, 25));
+    // First load failed because window.mermaid wasn't defined -> script removed and error shown
+    assert.equal(b.doc.head.querySelectorAll("script").length, 0, "failed script tag must be removed");
+    assert.ok(b.article.querySelector(".prelive-mermaid-error"), "load error should be displayed");
+
+    // Next update retries loading Mermaid and succeeds with suppressErrorRendering: true
+    await b.pushUpdate('<div class="prelive-mermaid" data-source-line="1"><pre class="mermaid">graph TD; A--&gt;C</pre></div>', 5);
+    assert.equal(b.mockMermaid.lastConfig?.suppressErrorRendering, true, "suppressErrorRendering must be enabled");
+    assert.ok(b.article.querySelector(".prelive-mermaid-svg"), "recovered Mermaid SVG must render");
+
+    // Cursor event for another doc must be ignored; matching doc scrolls
+    b.scrollCalls.length = 0;
+    await b.emitEvent("cursor", { data: JSON.stringify({ line: 1, doc: "docs/other.md" }) });
+    assert.equal(b.scrollCalls.length, 0, "cursor event for unrelated doc must be ignored");
+
+    // Failed res.text() must NOT commit the new ETag
+    const prevEtag = b.getLastRequestHeaders()["If-None-Match"];
+    b.failNextFetchText();
+    await b.pushUpdate('<p data-source-line="1">after failure</p>', 6);
+    await b.pushUpdate('<p data-source-line="1">after recovery</p>', 7);
+    assert.equal(b.article.textContent, "after recovery");
+
+    // Visibility hide closes SSE and show reconnects with updated gen=7
+    const closedBefore = b.getEsClosedCount();
+    await b.setHidden(true);
+    assert.ok(b.getEsClosedCount() > closedBefore, "hiding tab must close EventSource");
+    await b.setHidden(false);
+    assert.ok(b.esCreatedUrls.at(-1).includes("gen=7"), `expected reconnect with gen=7, got ${b.esCreatedUrls.at(-1)}`);
+  }
+
+  console.log("PASS: All 8 client.js Mermaid & DOM morphing integration scenarios passed!");
 }
 
 runTests().catch((err) => {

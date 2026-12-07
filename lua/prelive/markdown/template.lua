@@ -43,29 +43,67 @@ function M.get_bundled_mermaid_path()
 end
 
 --- Lazily load and cache bundled Mermaid JS (avoids startup memory cost until requested).
+--- Transient read failures are not cached so subsequent requests can retry.
 --- @return string?
 function M.get_mermaid_js()
   if MERMAID_JS ~= nil then
-    return MERMAID_JS ~= false and MERMAID_JS or nil
+    return MERMAID_JS
   end
   local f = io.open(M.get_bundled_mermaid_path(), "rb")
   if not f then
-    MERMAID_JS = false
     return nil
   end
-  MERMAID_JS = f:read("*a") or false
+  local content = f:read("*a")
   f:close()
-  return MERMAID_JS ~= false and MERMAID_JS or nil
+  if type(content) == "string" and #content > 0 then
+    MERMAID_JS = content
+    return MERMAID_JS
+  end
+  return nil
 end
 
---- Extract `scheme://host[:port]` origin from an https:// URL for CSP allowlisting.
+--- Extract and strictly validate `https://host[:port]` origin for CSP allowlisting.
+--- Rejects whitespace, control characters, semicolons, userinfo, and invalid authorities.
 --- @param url? string
 --- @return string?
-local function extract_https_origin(url)
-  if type(url) ~= "string" then
+function M.extract_https_origin(url)
+  if type(url) ~= "string" or url == "" or url:find("[%s%c;,'\"<>]") then
     return nil
   end
-  return url:match("^(https://[^/%?#]+)")
+  local rest = url:match("^https://(.+)$")
+  if not rest then
+    return nil
+  end
+  local authority = rest:match("^([^/%?#]+)")
+  if not authority or authority:find("@", 1, true) then
+    return nil
+  end
+  local ipv6, port = authority:match("^(%[[%x:]+%]):?(%d*)$")
+  if ipv6 then
+    if port ~= "" then
+      local p = tonumber(port)
+      if not p or p < 1 or p > 65535 then
+        return nil
+      end
+      return "https://" .. ipv6:lower() .. ":" .. port
+    end
+    return "https://" .. ipv6:lower()
+  end
+  local host, hport = authority:match("^([%w%.%-]+):?(%d*)$")
+  if not host or host:match("^%-") or host:match("%-$") then
+    return nil
+  end
+  if authority:find(":", 1, true) and hport == "" then
+    return nil
+  end
+  if hport ~= "" then
+    local p = tonumber(hport)
+    if not p or p < 1 or p > 65535 then
+      return nil
+    end
+    return "https://" .. host:lower() .. ":" .. hport
+  end
+  return "https://" .. host:lower()
 end
 
 --- Build a strict Content-Security-Policy header for Markdown preview pages.
@@ -78,7 +116,7 @@ function M.build_csp_header(opts)
   local script_src = "'self'"
   local style_src = "'self'"
   if opts.mermaid_enabled then
-    local origin = extract_https_origin(opts.mermaid_src)
+    local origin = M.extract_https_origin(opts.mermaid_src)
     if origin then
       script_src = script_src .. " " .. origin
     end
@@ -112,7 +150,7 @@ function M.get_js()
 end
 
 --- Render full HTML document wrapping a rendered Markdown fragment.
---- @param opts { title: string, body_html: string, events_url: string, fragment_url: string, etag?: string, theme?: string, sync_scroll?: boolean }
+--- @param opts { title: string, body_html: string, events_url: string, fragment_url: string, etag?: string, theme?: string, sync_scroll?: boolean, mermaid_src?: string, doc_path?: string }
 --- @return string
 function M.render_page(opts)
   local title = util.escape_html(opts.title or "Markdown Preview")
@@ -125,6 +163,7 @@ function M.render_page(opts)
   if type(opts.mermaid_src) == "string" and opts.mermaid_src ~= "" then
     mermaid_src_attr = util.escape_html(opts.mermaid_src)
   end
+  local doc_path_attr = type(opts.doc_path) == "string" and util.escape_html(opts.doc_path) or ""
 
   return table.concat({
     "<!DOCTYPE html>\n",
@@ -154,6 +193,8 @@ function M.render_page(opts)
     sync_scroll,
     '" data-mermaid-src="',
     mermaid_src_attr,
+    '" data-doc-path="',
+    doc_path_attr,
     '">\n',
     '  <article id="markdown-body" class="markdown-body">\n',
     opts.body_html or "",
