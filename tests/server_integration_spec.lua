@@ -37,7 +37,10 @@ describe("PreLiveServer E2E integration (Markdown, SSE, Security)", function()
   before_each(function()
     tmp_dir = vim.fn.tempname()
     vim.fn.mkdir(tmp_dir, "p")
-    vim.fn.writefile({ "# Hello World", "", "- [x] Done", "", "![ok](./img.png)" }, vim.fs.joinpath(tmp_dir, "README.md"))
+    vim.fn.writefile(
+      { "# Hello World", "", "- [x] Done", "", "![ok](./img.png)" },
+      vim.fs.joinpath(tmp_dir, "README.md")
+    )
 
     local cfg = vim.deepcopy(config.defaults)
     cfg.markdown.live_buffer_sync = false

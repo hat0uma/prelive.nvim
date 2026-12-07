@@ -13,12 +13,14 @@ local DEFAULT_CURSOR_DEBOUNCE_MS = 50
 --- @return string
 local function rewrite_root_relative_urls(html, path_prefix)
   local prefix = path_prefix:gsub("/$", "")
-  return (html:gsub('([%s])(href|src)="/([^/][^"]*)"', function(sp, attr, rel)
-    if vim.startswith("/" .. rel, path_prefix) then
-      return string.format('%s%s="/%s"', sp, attr, rel)
-    end
-    return string.format('%s%s="%s/%s"', sp, attr, prefix, rel)
-  end))
+  return (
+    html:gsub('([%s])(href|src)="/([^/][^"]*)"', function(sp, attr, rel)
+      if vim.startswith("/" .. rel, path_prefix) then
+        return string.format('%s%s="/%s"', sp, attr, rel)
+      end
+      return string.format('%s%s="%s/%s"', sp, attr, prefix, rel)
+    end)
+  )
 end
 
 local function safe_close_timer(timer)
@@ -181,11 +183,15 @@ function MarkdownService:attach_autocmds()
     if not t then
       return
     end
-    t:start(debounce_ms, 0, vim.schedule_wrap(function()
-      safe_close_timer(t)
-      self._debounce_timers[bufnr] = nil
-      self:sync_buffer(bufnr, true, false)
-    end))
+    t:start(
+      debounce_ms,
+      0,
+      vim.schedule_wrap(function()
+        safe_close_timer(t)
+        self._debounce_timers[bufnr] = nil
+        self:sync_buffer(bufnr, true, false)
+      end)
+    )
   end
 
   local function debounced_cursor(bufnr)
@@ -202,24 +208,28 @@ function MarkdownService:attach_autocmds()
     if not t then
       return
     end
-    t:start(DEFAULT_CURSOR_DEBOUNCE_MS, 0, vim.schedule_wrap(function()
-      safe_close_timer(t)
-      self._cursor_timers[bufnr] = nil
-      if not vim.api.nvim_buf_is_valid(bufnr) or vim.api.nvim_get_current_buf() ~= bufnr then
-        return
-      end
-      local name = vim.api.nvim_buf_get_name(bufnr)
-      if name == "" or not util.is_markdown_file(name, self._opts.extensions) then
-        return
-      end
-      local line = vim.api.nvim_win_get_cursor(0)[1]
-      if self._last_cursor_line[bufnr] == line then
-        return
-      end
-      self._last_cursor_line[bufnr] = line
-      local abs_path = util.normalize_dir(vim.uv.fs_realpath(name) or name)
-      self._on_cursor_move(abs_path, line)
-    end))
+    t:start(
+      DEFAULT_CURSOR_DEBOUNCE_MS,
+      0,
+      vim.schedule_wrap(function()
+        safe_close_timer(t)
+        self._cursor_timers[bufnr] = nil
+        if not vim.api.nvim_buf_is_valid(bufnr) or vim.api.nvim_get_current_buf() ~= bufnr then
+          return
+        end
+        local name = vim.api.nvim_buf_get_name(bufnr)
+        if name == "" or not util.is_markdown_file(name, self._opts.extensions) then
+          return
+        end
+        local line = vim.api.nvim_win_get_cursor(0)[1]
+        if self._last_cursor_line[bufnr] == line then
+          return
+        end
+        self._last_cursor_line[bufnr] = line
+        local abs_path = util.normalize_dir(vim.uv.fs_realpath(name) or name)
+        self._on_cursor_move(abs_path, line)
+      end)
+    )
   end
 
   local patterns = {}
