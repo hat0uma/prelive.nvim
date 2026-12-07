@@ -1,5 +1,8 @@
 -- Standalone headless Neovim test runner (plenary-busted compatible, zero external plugins).
 -- Usage: nvim --headless --clean -u NONE -l tests/runner.lua [spec_files...]
+
+-- This runner's job is to install busted-style globals (describe/it/assert/...).
+--# selene: allow(global_usage)
 vim.opt.rtp:prepend(".")
 
 -- Minimal Neovim 0.10+ compatibility shims when running under older Neovim (e.g. 0.7.x in CI/sandbox)
