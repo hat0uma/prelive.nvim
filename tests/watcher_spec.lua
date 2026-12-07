@@ -111,10 +111,11 @@ describe("Watcher", function()
   end)
 
   it("should not drop deletion notifications when max_missing_files is reached", function()
+    local util = require("prelive.util")
     local file2 = vim.fs.joinpath(tmp_dir, "target2.md")
     vim.fn.writefile({ "second" }, file2)
 
-    watcher = Watcher:new({ mode = "poll", interval = 20, max_missing_files = 1, debounce_ms = 20 })
+    watcher = Watcher:new({ mode = "poll", interval = 20, max_missing_files = 1, debounce_ms = 60 })
     local deleted_seen = {}
     watcher:add_watch_file(tmp_file)
     watcher:add_watch_file(file2)
@@ -128,14 +129,13 @@ describe("Watcher", function()
       end
     end)
 
+    -- Delete both files within the same debounce window so eviction runs before flush
     vim.fn.delete(tmp_file)
-    assert.is_true(vim.wait(300, function()
-      return deleted_seen[require("prelive.util").normalize_dir(tmp_file)] == true
-    end, 10))
-
     vim.fn.delete(file2)
-    assert.is_true(vim.wait(300, function()
-      return deleted_seen[require("prelive.util").normalize_dir(file2)] == true
+    local norm1 = util.normalize_dir(tmp_file)
+    local norm2 = util.normalize_dir(file2)
+    assert.is_true(vim.wait(400, function()
+      return deleted_seen[norm1] == true and deleted_seen[norm2] == true
     end, 10))
   end)
 end)
