@@ -109,4 +109,33 @@ describe("Watcher", function()
     end)
     assert.is_false(called, "callbacks queued before clear() must not fire after clear()")
   end)
+
+  it("should not drop deletion notifications when max_missing_files is reached", function()
+    local file2 = vim.fs.joinpath(tmp_dir, "target2.md")
+    vim.fn.writefile({ "second" }, file2)
+
+    watcher = Watcher:new({ mode = "poll", interval = 20, max_missing_files = 1, debounce_ms = 20 })
+    local deleted_seen = {}
+    watcher:add_watch_file(tmp_file)
+    watcher:add_watch_file(file2)
+    vim.wait(60, function()
+      return false
+    end)
+
+    watcher:watch(function(_, files)
+      for i = 1, #files do
+        deleted_seen[files[i]] = true
+      end
+    end)
+
+    vim.fn.delete(tmp_file)
+    assert.is_true(vim.wait(300, function()
+      return deleted_seen[require("prelive.util").normalize_dir(tmp_file)] == true
+    end, 10))
+
+    vim.fn.delete(file2)
+    assert.is_true(vim.wait(300, function()
+      return deleted_seen[require("prelive.util").normalize_dir(file2)] == true
+    end, 10))
+  end)
 end)

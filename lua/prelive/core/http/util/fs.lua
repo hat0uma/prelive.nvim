@@ -1,6 +1,14 @@
 local util = require("prelive.util")
 
 local CHUNK_SIZE = 64 * 1024
+local OPEN_READ_FLAGS = "r"
+do
+  local ok_bit, bit = pcall(require, "bit")
+  local consts = vim.uv.constants
+  if ok_bit and not util._is_windows and consts and consts.O_RDONLY and consts.O_NONBLOCK then
+    OPEN_READ_FLAGS = bit.bor(consts.O_RDONLY, consts.O_NONBLOCK)
+  end
+end
 
 --- Shared async filesystem, root-resolution, and conditional ETag helpers for HTTP middlewares.
 --- @class prelive.http.util.Fs
@@ -48,7 +56,7 @@ end
 --- @return string? err
 function M.open_read_async(filepath)
   local thread = coroutine.running()
-  vim.uv.fs_open(filepath, "r", 438, function(err, fd)
+  vim.uv.fs_open(filepath, OPEN_READ_FLAGS, 438, function(err, fd)
     coroutine.resume(thread, fd, err)
   end)
   return coroutine.yield()
