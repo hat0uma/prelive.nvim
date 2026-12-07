@@ -115,6 +115,10 @@ local RELOAD_JS_BODY = [==[
       }
       const html = await res.text();
       const doc = new DOMParser().parseFromString(html, "text/html");
+      // Compare <head> inline <style> text and external stylesheet/script URLs so <head>
+      // reference changes fall back to a full reload without extra network fetches.
+      // Limitation: content edits to external CSS/JS files with unchanged URLs are not
+      // detected in morph mode; use reload_mode = "full" when editing external CSS/JS.
       const headAssetSig = (d) => {
         if (!d || !d.head) return "";
         const parts = [];
@@ -259,7 +263,7 @@ local function build_dir_csp(sec)
 end
 
 --- @class prelive.DirOpts
---- @field reload_mode? "full" | "morph"
+--- @field reload_mode? "full" | "morph" `"morph"` patches DOM in place without detecting content edits to external CSS/JS with unchanged URLs; use `"full"` when editing external CSS/JS.
 --- @field morph_selector? string
 --- @field security? prelive.DirSecurityOpts
 
