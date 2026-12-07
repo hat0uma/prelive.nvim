@@ -175,6 +175,15 @@ function M.apply_spans(code, spans)
   return table.concat(out)
 end
 
+local function cache_put(key, val)
+  if cache_count >= MAX_CACHE_ENTRIES then
+    cache = {}
+    cache_count = 0
+  end
+  cache[key] = val
+  cache_count = cache_count + 1
+end
+
 --- Highlight `code` using Neovim's built-in Tree-sitter (must run on main loop, not fast event).
 --- Returns highlighted HTML string, or `nil` if parser/query is unavailable.
 --- @param code string
@@ -201,15 +210,18 @@ function M.highlight(code, lang)
 
   local ok_parser, ts_parser = pcall(vim.treesitter.get_string_parser, code, ts_lang)
   if not ok_parser or not ts_parser then
+    cache_put(cache_key, false)
     return nil
   end
 
   local query_get = vim.treesitter.query.get or vim.treesitter.get_query
   if not query_get then
+    cache_put(cache_key, false)
     return nil
   end
   local ok_query, query = pcall(query_get, ts_lang, "highlights")
   if not ok_query or not query then
+    cache_put(cache_key, false)
     return nil
   end
 
@@ -217,6 +229,7 @@ function M.highlight(code, lang)
     return ts_parser:parse()
   end)
   if not ok_parse or not trees or not trees[1] then
+    cache_put(cache_key, false)
     return nil
   end
 
@@ -236,16 +249,12 @@ function M.highlight(code, lang)
   end)
 
   if not ok_iter or #spans == 0 then
+    cache_put(cache_key, false)
     return nil
   end
 
   local result = M.apply_spans(code, spans)
-  if cache_count >= MAX_CACHE_ENTRIES then
-    cache = {}
-    cache_count = 0
-  end
-  cache[cache_key] = result
-  cache_count = cache_count + 1
+  cache_put(cache_key, result)
   return result
 end
 

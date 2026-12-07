@@ -51,16 +51,7 @@ local DEFAULT_MAX_MISSING_FILES = 64
 local Watcher = {}
 Watcher.__index = Watcher
 
-local function safe_close(handle)
-  if handle and not handle:is_closing() then
-    pcall(function()
-      if handle.stop then
-        handle:stop()
-      end
-    end)
-    handle:close()
-  end
-end
+local safe_close = util.safe_close
 
 --- Create a new prelive.Watcher.
 --- Backward-compatible with `Watcher:new(interval)` and also accepts `Watcher:new(opts)` or `Watcher:new(interval, opts)`.

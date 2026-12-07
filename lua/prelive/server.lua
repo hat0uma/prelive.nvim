@@ -1,5 +1,8 @@
+local HTTPResponse = require("prelive.core.http.response")
 local MarkdownService = require("prelive.markdown")
 local Watcher = require("prelive.watcher")
+local config = require("prelive.config")
+local fs_util = require("prelive.core.http.util.fs")
 local http = require("prelive.core.http")
 local log = require("prelive.core.log")
 local md_parser = require("prelive.markdown.parser")
@@ -11,332 +14,8 @@ local KEEPALIVE_INTERVAL_MS = 15000
 local RETRY_INTERVAL_MS = 1000
 local DEBOUNCE_MS = 30
 local RELOAD_JS_PATH = "/__prelive/reload.js"
-
 local INJECT_POS_CANDIDATES = { "</head>", "</body>" }
-
--- External CSP-safe live-reload script for static HTML pages (uses EventSource SSE)
-local RELOAD_JS_BODY = [==[
-(() => {
-  "use strict";
-  const script = document.currentScript;
-  const dataset = script && script.dataset ? script.dataset : {};
-  const dirId = dataset.dirId || "";
-  let currentGen = dataset.gen || "0";
-  const reloadMode = dataset.reloadMode === "morph" ? "morph" : "full";
-  const morphSelector = dataset.morphSelector || "body";
-  if (!dirId) return;
-
-  let es = null;
-  let retryDelay = 500;
-  let retryTimerId = 0;
-  let stopped = false;
-  let isFetching = false;
-  let pendingUpdate = false;
-  let rafApplyId = 0;
-
-  function closeES() {
-    if (retryTimerId) { clearTimeout(retryTimerId); retryTimerId = 0; }
-    if (es) { es.close(); es = null; }
-  }
-
-  function fallbackReload() {
-    closeES();
-    location.reload();
-  }
-
-  function syncAttributes(oldEl, newEl) {
-    for (let i = oldEl.attributes.length - 1; i >= 0; i--) {
-      const name = oldEl.attributes[i].name;
-      if (name === "open" && oldEl.tagName === "DETAILS") continue;
-      if (!newEl.hasAttribute(name)) oldEl.removeAttribute(name);
-    }
-    for (let i = 0; i < newEl.attributes.length; i++) {
-      const { name, value } = newEl.attributes[i];
-      if (oldEl.getAttribute(name) !== value) oldEl.setAttribute(name, value);
-    }
-  }
-
-  function isStatefulFormEl(el) {
-    return el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT";
-  }
-
-  function sameFormIdentity(a, b) {
-    return (a.getAttribute("id") || "") === (b.getAttribute("id") || "") &&
-      (a.getAttribute("name") || "") === (b.getAttribute("name") || "") &&
-      (a.getAttribute("type") || "") === (b.getAttribute("type") || "");
-  }
-
-  function morphNode(oldNode, newNode) {
-    if (oldNode.nodeType !== newNode.nodeType ||
-        (oldNode.nodeType === Node.ELEMENT_NODE && oldNode.tagName !== newNode.tagName)) {
-      oldNode.replaceWith(newNode.cloneNode(true));
-      return;
-    }
-    if (oldNode.nodeType === Node.TEXT_NODE || oldNode.nodeType === Node.COMMENT_NODE) {
-      if (oldNode.nodeValue !== newNode.nodeValue) oldNode.nodeValue = newNode.nodeValue;
-      return;
-    }
-    if (oldNode.nodeType !== Node.ELEMENT_NODE) return;
-    if (isStatefulFormEl(oldNode) && !sameFormIdentity(oldNode, newNode)) {
-      oldNode.replaceWith(newNode.cloneNode(true));
-      return;
-    }
-    if (oldNode.isEqualNode(newNode)) return;
-
-    const keepScroll = oldNode.tagName === "PRE" || oldNode.tagName === "TABLE";
-    const prevScrollLeft = keepScroll ? oldNode.scrollLeft : 0;
-    const prevScrollTop = keepScroll ? oldNode.scrollTop : 0;
-    syncAttributes(oldNode, newNode);
-    morphChildren(oldNode, newNode);
-    if (keepScroll) {
-      if (prevScrollLeft > 0) oldNode.scrollLeft = prevScrollLeft;
-      if (prevScrollTop > 0) oldNode.scrollTop = prevScrollTop;
-    }
-  }
-
-  function morphChildren(oldParent, newParent) {
-    const oldNodes = Array.from(oldParent.childNodes);
-    const newNodes = Array.from(newParent.childNodes);
-    const oldById = new Map();
-    for (let i = 0; i < oldNodes.length; i++) {
-      const n = oldNodes[i];
-      if (n.nodeType === Node.ELEMENT_NODE) {
-        const id = n.getAttribute("id");
-        if (id && !oldById.has(id)) oldById.set(id, n);
-      }
-    }
-
-    const used = new Set();
-    let oldIdx = 0;
-    for (let i = 0; i < newNodes.length; i++) {
-      const nextNode = newNodes[i];
-      let matched = null;
-      if (nextNode.nodeType === Node.ELEMENT_NODE) {
-        const id = nextNode.getAttribute("id");
-        if (id && oldById.has(id)) {
-          const keyed = oldById.get(id);
-          if (!used.has(keyed)) matched = keyed;
-        }
-      }
-      if (!matched) {
-        while (oldIdx < oldNodes.length && used.has(oldNodes[oldIdx])) oldIdx++;
-        if (oldIdx < oldNodes.length) {
-          const cand = oldNodes[oldIdx];
-          const candId = cand.nodeType === Node.ELEMENT_NODE ? cand.getAttribute("id") : null;
-          const nextId = nextNode.nodeType === Node.ELEMENT_NODE ? nextNode.getAttribute("id") : null;
-          if (!candId || candId === nextId) {
-            matched = cand;
-            oldIdx++;
-          }
-        }
-      }
-
-      const refNode = oldParent.childNodes[i] || null;
-      if (matched) {
-        used.add(matched);
-        if (matched !== refNode) oldParent.insertBefore(matched, refNode);
-        morphNode(matched, nextNode);
-      } else {
-        oldParent.insertBefore(nextNode.cloneNode(true), refNode);
-      }
-    }
-
-    for (let i = 0; i < oldNodes.length; i++) {
-      if (!used.has(oldNodes[i]) && oldNodes[i].parentNode === oldParent) {
-        oldNodes[i].remove();
-      }
-    }
-  }
-
-  function scrollToAnchor(anchor) {
-    if (typeof anchor !== "string" || !anchor) return;
-    const id = anchor.charAt(0) === "#" ? anchor.slice(1) : anchor;
-    if (!id) return;
-    const el = document.getElementById(id);
-    if (el && typeof el.scrollIntoView === "function") {
-      el.scrollIntoView({ behavior: "smooth", block: "center" });
-    }
-  }
-
-  async function fetchAndMorph() {
-    if (isFetching) { pendingUpdate = true; return; }
-    isFetching = true;
-    pendingUpdate = false;
-
-    try {
-      const res = await fetch(location.href, {
-        method: "GET",
-        cache: "no-store",
-        headers: { Accept: "text/html" },
-      });
-      if (!res.ok) {
-        fallbackReload();
-        return;
-      }
-      const html = await res.text();
-      const doc = new DOMParser().parseFromString(html, "text/html");
-      // Compare <head> styles, stylesheets (with media/integrity), and scripts so <head>
-      // changes fall back to a full reload without extra network fetches.
-      // Limitation: content edits to external CSS/JS files with unchanged URLs are not
-      // detected in morph mode; use reload_mode = "full" when editing external CSS/JS.
-      const headAssetSig = (d) => {
-        if (!d || !d.head) return "";
-        const parts = [];
-        const nodes = d.head.querySelectorAll('link[rel~="stylesheet"], script, style');
-        for (let i = 0; i < nodes.length; i++) {
-          const el = nodes[i];
-          if (el.tagName === "STYLE") {
-            parts.push("S:" + (el.getAttribute("media") || "") + ":" + (el.textContent || ""));
-          } else if (el.tagName === "LINK") {
-            parts.push("L:" + (el.getAttribute("href") || "") + "|" + (el.getAttribute("media") || "") + "|" + (el.getAttribute("integrity") || ""));
-          } else if (el.hasAttribute("src")) {
-            parts.push("J:" + (el.getAttribute("src") || "") + "|" + (el.getAttribute("type") || "") + "|" + (el.getAttribute("integrity") || ""));
-          } else {
-            parts.push("I:" + (el.getAttribute("type") || "") + ":" + (el.textContent || ""));
-          }
-        }
-        return parts.join("\n");
-      };
-      if (headAssetSig(document) !== headAssetSig(doc)) {
-        fallbackReload();
-        return;
-      }
-      const currentTarget = document.querySelector(morphSelector);
-      const nextTarget = doc.querySelector(morphSelector);
-      if (!currentTarget || !nextTarget) {
-        fallbackReload();
-        return;
-      }
-
-      const nextScript = doc.querySelector('script[src="/__prelive/reload.js"]');
-      const nextGen = nextScript && nextScript.dataset && nextScript.dataset.gen ? nextScript.dataset.gen : null;
-
-      const applyMorph = () => {
-        rafApplyId = 0;
-        const prevWindowX = window.scrollX;
-        const prevWindowY = window.scrollY;
-        const prevTargetX = currentTarget.scrollLeft;
-        const prevTargetY = currentTarget.scrollTop;
-
-        if (doc.title && doc.title !== document.title) {
-          document.title = doc.title;
-        }
-        syncAttributes(currentTarget, nextTarget);
-        morphChildren(currentTarget, nextTarget);
-        if (nextGen) currentGen = nextGen;
-
-        currentTarget.scrollLeft = prevTargetX;
-        currentTarget.scrollTop = prevTargetY;
-        window.scrollTo(prevWindowX, prevWindowY);
-      };
-
-      if (typeof requestAnimationFrame === "function") {
-        if (rafApplyId) cancelAnimationFrame(rafApplyId);
-        rafApplyId = requestAnimationFrame(applyMorph);
-      } else {
-        applyMorph();
-      }
-    } catch (_err) {
-      fallbackReload();
-      return;
-    } finally {
-      isFetching = false;
-      if (pendingUpdate) fetchAndMorph();
-    }
-  }
-
-  function handleNavigate(ev) {
-    try {
-      const payload = JSON.parse(ev.data || "{}");
-      if (!payload || typeof payload.path !== "string") return;
-      const base = `/static/${encodeURIComponent(dirId)}/`;
-      const normPath = payload.path.replace(/^\/+/, "");
-      if (normPath.includes("\\") || normPath.split("/").includes("..")) return;
-      const anchor = typeof payload.anchor === "string" ? payload.anchor.replace(/^#/, "") : "";
-      const curRel = location.pathname.startsWith(base) ? location.pathname.slice(base.length) : null;
-      let samePath = curRel === normPath;
-      if (!samePath && curRel !== null) {
-        try {
-          samePath = decodeURIComponent(curRel) === decodeURIComponent(normPath);
-        } catch (_decodeErr) {}
-      }
-      if (samePath) {
-        if (anchor) scrollToAnchor(anchor);
-        return;
-      }
-      const targetUrl = new URL(base + normPath + (anchor ? "#" + anchor : ""), location.origin);
-      if (targetUrl.origin !== location.origin || !targetUrl.pathname.startsWith(base)) return;
-      closeES();
-      location.replace(targetUrl.pathname + targetUrl.search + targetUrl.hash);
-    } catch (_err) {}
-  }
-
-  function handleAnchor(ev) {
-    try {
-      const payload = JSON.parse(ev.data || "{}");
-      if (payload && typeof payload.anchor === "string") {
-        scrollToAnchor(payload.anchor);
-      }
-    } catch (_err) {}
-  }
-
-  function connect() {
-    if (stopped || document.hidden) return;
-    closeES();
-    es = new EventSource(`/events/${encodeURIComponent(dirId)}?gen=${encodeURIComponent(currentGen)}`);
-    es.addEventListener("open", () => { retryDelay = 500; });
-    es.addEventListener("reload", (ev) => {
-      const nextGen = (ev && (ev.lastEventId || ev.data)) || "";
-      if (nextGen) currentGen = String(nextGen);
-      if (reloadMode === "morph") {
-        fetchAndMorph();
-      } else {
-        fallbackReload();
-      }
-    });
-    es.addEventListener("navigate", handleNavigate);
-    es.addEventListener("anchor", handleAnchor);
-    es.addEventListener("shutdown", () => {
-      stopped = true;
-      closeES();
-    });
-    es.addEventListener("error", () => {
-      closeES();
-      if (!stopped && !document.hidden) {
-        const d = retryDelay;
-        retryDelay = Math.min(15000, retryDelay * 2);
-        retryTimerId = setTimeout(() => { retryTimerId = 0; connect(); }, d);
-      }
-    });
-  }
-
-  window.addEventListener("pagehide", closeES);
-  window.addEventListener("pageshow", (ev) => {
-    if (ev && ev.persisted && !stopped) {
-      retryDelay = 500;
-      connect();
-    }
-  });
-  document.addEventListener("visibilitychange", () => {
-    if (document.hidden) {
-      closeES();
-    } else if (!stopped && !es) {
-      retryDelay = 500;
-      connect();
-    }
-  });
-  connect();
-})();
-]==]
-
-local function safe_close_timer(timer)
-  if timer and not timer:is_closing() then
-    pcall(function()
-      timer:stop()
-    end)
-    timer:close()
-  end
-end
+local RELOAD_JS_BODY = md_template.load_asset("assets/reload.js")
 
 --- @class prelive.SseSubscriber
 --- @field res prelive.http.Response
@@ -355,68 +34,6 @@ end
 --- @field reload_mode? "full" | "morph" `"morph"` patches DOM in place without detecting content edits to external CSS/JS with unchanged URLs; use `"full"` when editing external CSS/JS.
 --- @field morph_selector? string
 --- @field security? prelive.DirSecurityOpts
-
-local function etag_matches(if_none_match, etag)
-  if not if_none_match or not etag then
-    return false
-  end
-  if if_none_match == "*" then
-    return true
-  end
-  local target = etag:gsub("^W/", "")
-  for token in if_none_match:gmatch("[^,]+") do
-    local cleaned = token:match("^%s*(.-)%s*$"):gsub("^W/", "")
-    if cleaned == target then
-      return true
-    end
-  end
-  return false
-end
-
---- @async Read a file from disk asynchronously via libuv.
---- @param filepath string
---- @return string? content
---- @return uv.fs_stat.result? stat
-local function read_file_async_uv(filepath)
-  local thread = coroutine.running()
-  vim.uv.fs_open(filepath, "r", 438, function(_, fd)
-    coroutine.resume(thread, fd)
-  end)
-  local fd = coroutine.yield() --- @type integer?
-  if type(fd) ~= "number" then
-    return nil, nil
-  end
-
-  vim.uv.fs_fstat(fd, function(_, stat)
-    coroutine.resume(thread, stat)
-  end)
-  local stat = coroutine.yield() --- @type uv.fs_stat.result?
-  if not stat or stat.type ~= "file" then
-    vim.uv.fs_close(fd, function() end)
-    return nil, nil
-  end
-
-  local chunks = {}
-  local offset = 0
-  while offset < stat.size do
-    local to_read = math.min(65536, stat.size - offset)
-    vim.uv.fs_read(fd, to_read, offset, function(err, data)
-      coroutine.resume(thread, data, err)
-    end)
-    local data, err = coroutine.yield()
-    if err or not data then
-      vim.uv.fs_close(fd, function() end)
-      return nil, nil
-    end
-    if #data == 0 then
-      break
-    end
-    chunks[#chunks + 1] = data
-    offset = offset + #data
-  end
-  vim.uv.fs_close(fd, function() end)
-  return #chunks == 1 and chunks[1] or table.concat(chunks), stat
-end
 
 --- @class prelive.DirEntry
 --- @field dir string
@@ -456,32 +73,9 @@ function PreLiveServer:new(host, port, opts)
   opts = opts or {}
   local is_full_config = opts.http ~= nil
   local http_opts = is_full_config and opts.http or opts
-  local md_opts = (is_full_config and opts.markdown)
-    or {
-      enabled = true,
-      extensions = { "md", "markdown", "mkd" },
-      live_buffer_sync = true,
-      live_sync_debounce = 80,
-      theme = "auto",
-      allow_raw_html = false,
-      allow_remote_images = true,
-      sync_scroll = true,
-      highlight = true,
-      mermaid = { enabled = true, src = nil },
-    }
-  local sec_opts = (is_full_config and opts.security)
-    or {
-      allow_remote = false,
-      validate_host = true,
-      follow_symlinks = false,
-    }
-  local watch_opts = (is_full_config and opts.watcher)
-    or {
-      mode = "hybrid",
-      polling_interval = 150,
-      max_polling_interval = 1000,
-      debounce_ms = 50,
-    }
+  local md_opts = (is_full_config and opts.markdown) or vim.deepcopy(config.defaults.markdown)
+  local sec_opts = (is_full_config and opts.security) or vim.deepcopy(config.defaults.security)
+  local watch_opts = (is_full_config and opts.watcher) or vim.deepcopy(config.defaults.watcher)
 
   return setmetatable({
     _dirs = {},
@@ -495,6 +89,7 @@ function PreLiveServer:new(host, port, opts)
     _markdown_options = md_opts,
     _security_options = sec_opts,
     _watcher_options = watch_opts,
+    _mermaid_source = md_template.resolve_mermaid_source(md_opts.mermaid),
     _markdown_service = nil,
   }, self)
 end
@@ -538,7 +133,7 @@ function PreLiveServer:start_serve()
   local function send_asset(req, res, content_type, cache_control, body, etag)
     if etag then
       res.headers:set("ETag", etag)
-      if etag_matches(req.headers:get("If-None-Match"), etag) then
+      if fs_util.etag_matches(req.headers:get("If-None-Match"), etag) then
         res.headers:set("Cache-Control", cache_control)
         res:write_header(http.status.NOT_MODIFIED)
         return
@@ -568,26 +163,16 @@ function PreLiveServer:start_serve()
   end)
 
   -- Serve bundled (or custom local) mermaid.min.js for 100% offline diagram rendering
-  local mermaid_cfg = self._markdown_options.mermaid
-  local is_https_mermaid = mermaid_cfg and md_template.extract_https_origin(mermaid_cfg.src) ~= nil
-  if mermaid_cfg and mermaid_cfg.enabled ~= false and not is_https_mermaid then
-    local custom_path = nil
-    if type(mermaid_cfg.src) == "string" and mermaid_cfg.src ~= "" then
-      if not mermaid_cfg.src:match("^[%a][%w%+%-%.]*://") and not mermaid_cfg.src:match("^https://") then
-        custom_path = util.normalize_dir(vim.fn.fnamemodify(mermaid_cfg.src, ":p"))
-      end
-    end
+  local mermaid_src = self._mermaid_source
+  if mermaid_src.enabled and mermaid_src.kind ~= "https" then
+    local custom_path = mermaid_src.kind == "local" and mermaid_src.path or nil
     local cached_custom_fp = nil
     local cached_custom_js = nil
     local bundled_etag = '"prelive-mermaid-11.17.2"'
 
     register_get_and_head(md_template.MERMAID_JS_PATH, function(req, res) --- @async
       if custom_path then
-        local thread = coroutine.running()
-        vim.uv.fs_stat(custom_path, function(_, st)
-          coroutine.resume(thread, st)
-        end)
-        local stat = coroutine.yield() --- @type uv.fs_stat.result?
+        local stat = fs_util.stat_async(custom_path)
         if not stat or stat.type ~= "file" then
           res:write_header(http.status.NOT_FOUND)
           return
@@ -595,7 +180,7 @@ function PreLiveServer:start_serve()
         local sec = stat.mtime and stat.mtime.sec or 0
         local nsec = stat.mtime and stat.mtime.nsec or 0
         local custom_etag = string.format('"%x-%x-%x"', stat.size, sec, nsec)
-        if etag_matches(req.headers:get("If-None-Match"), custom_etag) then
+        if fs_util.etag_matches(req.headers:get("If-None-Match"), custom_etag) then
           res.headers:set("ETag", custom_etag)
           res.headers:set("Cache-Control", "no-cache")
           res:write_header(http.status.NOT_MODIFIED)
@@ -610,7 +195,7 @@ function PreLiveServer:start_serve()
           return
         end
         if cached_custom_fp ~= custom_etag or not cached_custom_js then
-          local body, fstat = read_file_async_uv(custom_path)
+          local body, fstat = fs_util.open_and_read_async(custom_path)
           if not body or not fstat then
             res:write_header(http.status.NOT_FOUND)
             return
@@ -625,7 +210,7 @@ function PreLiveServer:start_serve()
         return
       end
 
-      if etag_matches(req.headers:get("If-None-Match"), bundled_etag) then
+      if fs_util.etag_matches(req.headers:get("If-None-Match"), bundled_etag) then
         res.headers:set("ETag", bundled_etag)
         res.headers:set("Cache-Control", "public, max-age=86400")
         res:write_header(http.status.NOT_MODIFIED)
@@ -646,24 +231,17 @@ function PreLiveServer:start_serve()
     self._markdown_service = MarkdownService:new({
       markdown = self._markdown_options,
       on_buffer_change = function(abs_path, is_saved)
-        for _, entry in pairs(self._dirs) do
-          local active_dir = entry.serve_dir or entry.dir
-          if util.relative_path(abs_path, active_dir, false) then
-            if is_saved and entry.watcher then
-              entry.watcher:suppress(abs_path, 300)
-            end
-            self:notify_update(entry.dir)
+        self:_for_each_matching_dir(abs_path, function(_, entry)
+          if is_saved and entry.watcher then
+            entry.watcher:suppress(abs_path, 300)
           end
-        end
+          self:notify_update(entry.dir)
+        end)
       end,
       on_cursor_move = function(abs_path, line)
-        for id, entry in pairs(self._dirs) do
-          local active_dir = entry.serve_dir or entry.dir
-          local rel = util.relative_path(abs_path, active_dir, false)
-          if rel then
-            self:_broadcast_cursor(id, line, rel)
-          end
-        end
+        self:_for_each_matching_dir(abs_path, function(id, _, rel)
+          self:_broadcast_cursor(id, line, rel)
+        end)
       end,
     })
     self._markdown_service:attach_autocmds()
@@ -781,8 +359,8 @@ function PreLiveServer:add_directory(dir, watch, dir_opts)
       follow_symlinks = self._security_options.follow_symlinks,
       csp = md_template.build_csp_header({
         allow_remote_images = self._markdown_options.allow_remote_images,
-        mermaid_enabled = self._markdown_options.mermaid and self._markdown_options.mermaid.enabled ~= false,
-        mermaid_src = self._markdown_options.mermaid and self._markdown_options.mermaid.src or nil,
+        mermaid_enabled = self._mermaid_source.enabled,
+        mermaid_src = self._mermaid_source.url,
       }),
     }, path)
   end
@@ -823,7 +401,6 @@ function PreLiveServer:set_root(key_dir, new_serve_dir, opts)
   util.validate("new_serve_dir", new_serve_dir, "string", false)
   util.validate("opts", opts, "table", true)
 
-  key_dir = util.normalize_dir(key_dir)
   local directory_id = self:_get_directory_id(key_dir)
   if not directory_id then
     log.warn("Not serving %s", key_dir)
@@ -864,7 +441,6 @@ end
 --- Remove a served directory and gracefully disconnect its SSE subscribers.
 --- @param dir string
 function PreLiveServer:remove_directory(dir)
-  dir = util.normalize_dir(dir)
   local directory_id = self:_get_directory_id(dir)
   if not directory_id then
     log.warn("Not serving %s", dir)
@@ -874,20 +450,13 @@ function PreLiveServer:remove_directory(dir)
   local entry = self._dirs[directory_id]
   self._dirs[directory_id] = nil
 
-  safe_close_timer(entry.debounce_timer)
+  util.safe_close(entry.debounce_timer)
   if entry.watcher then
     entry.watcher:close()
   end
 
   -- Notify and close all SSE subscribers for this directory
-  local subs = {}
-  for sub in pairs(entry.subscribers) do
-    subs[#subs + 1] = sub
-  end
-  for i = 1, #subs do
-    subs[i].res:write_sse({ event = "shutdown", data = "closed" })
-    subs[i].close()
-  end
+  self:_fanout(entry, { event = "shutdown", data = "closed" }, true)
 
   local middleware_name = self:_get_serve_path(directory_id)
   if self._instance then
@@ -895,10 +464,51 @@ function PreLiveServer:remove_directory(dir)
   end
 end
 
+--- Invoke `fn(id, entry, rel_path)` for every served directory containing `abs_path`.
+--- @param abs_path string
+--- @param fn fun(id: integer, entry: prelive.DirEntry, rel: string)
+function PreLiveServer:_for_each_matching_dir(abs_path, fn)
+  for id, entry in pairs(self._dirs) do
+    local active_dir = entry.serve_dir or entry.dir
+    local rel = util.relative_path(abs_path, active_dir, false)
+    if rel then
+      fn(id, entry, rel)
+    end
+  end
+end
+
+--- Encode an SSE frame once and write it non-blockingly across a safe snapshot of subscribers.
+--- @param entry prelive.DirEntry
+--- @param frame table
+--- @param close_after? boolean
+function PreLiveServer:_fanout(entry, frame, close_after)
+  local targets = {}
+  for sub in pairs(entry.subscribers) do
+    targets[#targets + 1] = sub
+  end
+  if #targets == 0 then
+    return
+  end
+
+  local encoded = HTTPResponse.format_sse_frame(frame)
+  for i = 1, #targets do
+    local sub = targets[i]
+    if close_after then
+      sub.res:write_chunk_nonblocking(encoded)
+      sub.close()
+    else
+      sub.res:write_chunk_nonblocking(encoded, function(err)
+        if err then
+          sub.close()
+        end
+      end)
+    end
+  end
+end
+
 --- Trigger a debounced event-driven update broadcast to all connected tabs.
 --- @param dir string
 function PreLiveServer:notify_update(dir)
-  dir = util.normalize_dir(dir)
   local directory_id = self:_get_directory_id(dir)
   if not directory_id then
     vim.schedule(function()
@@ -937,23 +547,11 @@ function PreLiveServer:_broadcast_reload(directory_id)
 
   entry.generation = entry.generation + 1
   local gen = entry.generation
-
-  local targets = {}
-  for sub in pairs(entry.subscribers) do
-    targets[#targets + 1] = sub
-  end
-  for i = 1, #targets do
-    local sub = targets[i]
-    sub.res:write_sse({
-      id = gen,
-      event = "reload",
-      data = tostring(gen),
-    }, function(err)
-      if err then
-        sub.close()
-      end
-    end)
-  end
+  self:_fanout(entry, {
+    id = gen,
+    event = "reload",
+    data = tostring(gen),
+  })
 end
 
 --- Broadcast a custom SSE event to all connected clients of a served directory.
@@ -965,7 +563,6 @@ function PreLiveServer:broadcast(dir, event, data)
   util.validate("dir", dir, "string", false)
   util.validate("event", event, "string", false)
 
-  dir = util.normalize_dir(dir)
   local directory_id = self:_get_directory_id(dir)
   if not directory_id then
     vim.schedule(function()
@@ -997,21 +594,7 @@ function PreLiveServer:_broadcast_event(directory_id, event, data)
     payload = tostring(data)
   end
 
-  local targets = {}
-  for sub in pairs(entry.subscribers) do
-    targets[#targets + 1] = sub
-  end
-  for i = 1, #targets do
-    local sub = targets[i]
-    sub.res:write_sse({
-      event = event,
-      data = payload,
-    }, function(err)
-      if err then
-        sub.close()
-      end
-    end)
-  end
+  self:_fanout(entry, { event = event, data = payload })
   return true
 end
 
@@ -1025,19 +608,9 @@ function PreLiveServer:_broadcast_cursor(directory_id, line, doc_path)
 end
 
 function PreLiveServer:_send_keepalive()
+  local frame = { comment = "keep-alive" }
   for _, entry in pairs(self._dirs) do
-    local targets = {}
-    for sub in pairs(entry.subscribers) do
-      targets[#targets + 1] = sub
-    end
-    for i = 1, #targets do
-      local sub = targets[i]
-      sub.res:write_sse({ comment = "keep-alive" }, function(err)
-        if err then
-          sub.close()
-        end
-      end)
-    end
+    self:_fanout(entry, frame)
   end
 end
 
@@ -1053,7 +626,7 @@ end
 
 --- Close the server and release all timers, watchers, SSE streams, and autocmds.
 function PreLiveServer:close()
-  safe_close_timer(self._keepalive_timer)
+  util.safe_close(self._keepalive_timer)
   self._keepalive_timer = nil
 
   local dirs = {}
@@ -1218,7 +791,6 @@ function PreLiveServer:_create_prewrite_static(id)
     for i = 1, #INJECT_POS_CANDIDATES do
       local start = lower_body:find(INJECT_POS_CANDIDATES[i], 1, true)
       if start then
-        res.headers:set("Content-Length", tostring(#body + #inject_tag))
         return body:sub(1, start - 1) .. inject_tag .. body:sub(start)
       end
     end

@@ -21,7 +21,10 @@ end
 
 local PLUGIN_ROOT = get_plugin_root()
 
-local function load_asset(rel_path)
+--- Read a bundled plugin asset relative to the repository root.
+--- @param rel_path string
+--- @return string
+function M.load_asset(rel_path)
   local full_path = PLUGIN_ROOT .. "/" .. rel_path
   local f, err = io.open(full_path, "rb")
   if not f then
@@ -32,8 +35,8 @@ local function load_asset(rel_path)
   return content or ""
 end
 
-local CSS = load_asset("assets/markdown/style.css")
-local JS = load_asset("assets/markdown/client.js")
+local CSS = M.load_asset("assets/markdown/style.css")
+local JS = M.load_asset("assets/markdown/client.js")
 local MERMAID_JS = nil
 
 --- Return filesystem path to the bundled offline Mermaid library.
@@ -104,6 +107,46 @@ function M.extract_https_origin(url)
     return "https://" .. host:lower() .. ":" .. hport
   end
   return "https://" .. host:lower()
+end
+
+--- Classify `markdown.mermaid` configuration once into a canonical descriptor.
+--- @param mermaid_cfg? { enabled?: boolean, src?: string }
+--- @return { enabled: boolean, kind: "disabled"|"https"|"local"|"bundled", url?: string, path?: string, csp_origin?: string, invalid_url?: string }
+function M.resolve_mermaid_source(mermaid_cfg)
+  if not mermaid_cfg or mermaid_cfg.enabled == false then
+    return { enabled = false, kind = "disabled" }
+  end
+  local configured = mermaid_cfg.src
+  if type(configured) == "string" and configured ~= "" then
+    local origin = M.extract_https_origin(configured)
+    if origin then
+      return {
+        enabled = true,
+        kind = "https",
+        url = configured,
+        csp_origin = origin,
+      }
+    end
+    if configured:match("^[%a][%w%+%-%.]*://") or configured:match("^https://") then
+      return {
+        enabled = true,
+        kind = "bundled",
+        url = M.MERMAID_JS_PATH,
+        invalid_url = configured,
+      }
+    end
+    return {
+      enabled = true,
+      kind = "local",
+      url = M.MERMAID_JS_PATH,
+      path = util.normalize_dir(vim.fn.fnamemodify(configured, ":p")),
+    }
+  end
+  return {
+    enabled = true,
+    kind = "bundled",
+    url = M.MERMAID_JS_PATH,
+  }
 end
 
 --- Build a strict Content-Security-Policy header for Markdown preview pages.
