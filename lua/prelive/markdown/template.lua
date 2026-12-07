@@ -67,9 +67,7 @@ end
 --- @return string
 function M.render_page(opts)
   local title = util.escape_html(opts.title or "Markdown Preview")
-  local theme_attr = (opts.theme == "light" or opts.theme == "dark")
-      and (' data-theme="' .. opts.theme .. '"')
-    or ""
+  local theme_attr = (opts.theme == "light" or opts.theme == "dark") and (' data-theme="' .. opts.theme .. '"') or ""
   local events_url = util.escape_html(opts.events_url or "")
   local fragment_url = util.escape_html(opts.fragment_url or "")
   local etag = util.escape_html(opts.etag or "")
@@ -77,18 +75,31 @@ function M.render_page(opts)
 
   return table.concat({
     "<!DOCTYPE html>\n",
-    '<html lang="en"', theme_attr, ">\n",
+    '<html lang="en"',
+    theme_attr,
+    ">\n",
     "<head>\n",
     '  <meta charset="utf-8">\n',
     '  <meta name="viewport" content="width=device-width, initial-scale=1">\n',
-    "  <title>", title, "</title>\n",
-    '  <link rel="stylesheet" href="', M.CSS_PATH, '">\n',
-    '  <script src="', M.JS_PATH, '" defer></script>\n',
+    "  <title>",
+    title,
+    "</title>\n",
+    '  <link rel="stylesheet" href="',
+    M.CSS_PATH,
+    '">\n',
+    '  <script src="',
+    M.JS_PATH,
+    '" defer></script>\n',
     "</head>\n",
-    '<body id="prelive-root" data-events-url="', events_url,
-    '" data-fragment-url="', fragment_url,
-    '" data-etag="', etag,
-    '" data-sync-scroll="', sync_scroll, '">\n',
+    '<body id="prelive-root" data-events-url="',
+    events_url,
+    '" data-fragment-url="',
+    fragment_url,
+    '" data-etag="',
+    etag,
+    '" data-sync-scroll="',
+    sync_scroll,
+    '">\n',
     '  <article id="markdown-body" class="markdown-body">\n',
     opts.body_html or "",
     "\n  </article>\n",
@@ -96,7 +107,7 @@ function M.render_page(opts)
     '    <button id="prelive-theme-toggle" class="prelive-theme-btn" type="button" aria-label="Switch theme">Auto</button>\n',
     '    <div id="prelive-status" class="prelive-status" data-state="reconnecting" aria-live="polite">',
     '<span class="prelive-status-dot"></span><span id="prelive-status-text">Connecting</span></div>\n',
-    '  </div>\n',
+    "  </div>\n",
     "</body>\n",
     "</html>\n",
   })

@@ -66,7 +66,7 @@ describe("markdown parser", function()
     for _, p in ipairs(payloads) do
       local html = parser.render(p):lower()
       assert.is_nil(html:find("<script", 1, true), "raw script leaked for: " .. p)
-      assert.is_nil(html:find("<img src=\"x\"", 1, true), "raw img leaked for: " .. p)
+      assert.is_nil(html:find('<img src="x"', 1, true), "raw img leaked for: " .. p)
       assert.is_nil(html:find("javascript:", 1, true), "javascript: leaked for: " .. p)
       assert.is_nil(html:find("vbscript:", 1, true), "vbscript: leaked for: " .. p)
       assert.is_nil(html:find("data:text/html", 1, true), "data:text/html leaked for: " .. p)

@@ -104,28 +104,31 @@ function PreLiveServer:new(host, port, opts)
   opts = opts or {}
   local is_full_config = opts.http ~= nil
   local http_opts = is_full_config and opts.http or opts
-  local md_opts = (is_full_config and opts.markdown) or {
-    enabled = true,
-    extensions = { "md", "markdown", "mkd" },
-    live_buffer_sync = true,
-    live_sync_debounce = 80,
-    theme = "auto",
-    allow_raw_html = false,
-    allow_remote_images = true,
-    sync_scroll = true,
-    highlight = true,
-  }
-  local sec_opts = (is_full_config and opts.security) or {
-    allow_remote = false,
-    validate_host = true,
-    follow_symlinks = false,
-  }
-  local watch_opts = (is_full_config and opts.watcher) or {
-    mode = "hybrid",
-    polling_interval = 150,
-    max_polling_interval = 1000,
-    debounce_ms = 50,
-  }
+  local md_opts = (is_full_config and opts.markdown)
+    or {
+      enabled = true,
+      extensions = { "md", "markdown", "mkd" },
+      live_buffer_sync = true,
+      live_sync_debounce = 80,
+      theme = "auto",
+      allow_raw_html = false,
+      allow_remote_images = true,
+      sync_scroll = true,
+      highlight = true,
+    }
+  local sec_opts = (is_full_config and opts.security)
+    or {
+      allow_remote = false,
+      validate_host = true,
+      follow_symlinks = false,
+    }
+  local watch_opts = (is_full_config and opts.watcher)
+    or {
+      mode = "hybrid",
+      polling_interval = 150,
+      max_polling_interval = 1000,
+      debounce_ms = 50,
+    }
 
   return setmetatable({
     _dirs = {},
@@ -595,12 +598,8 @@ function PreLiveServer:_create_prewrite_static(id)
     end
 
     local gen = self._dirs[id] and self._dirs[id].generation or 0
-    local inject_tag = string.format(
-      '<script src="%s" data-dir-id="%d" data-gen="%d" defer></script>',
-      RELOAD_JS_PATH,
-      id,
-      gen
-    )
+    local inject_tag =
+      string.format('<script src="%s" data-dir-id="%d" data-gen="%d" defer></script>', RELOAD_JS_PATH, id, gen)
 
     for i = 1, #INJECT_POS_CANDIDATES do
       local start = body:find(INJECT_POS_CANDIDATES[i], 1, true)

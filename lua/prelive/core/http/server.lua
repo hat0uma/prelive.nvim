@@ -178,8 +178,7 @@ function HTTPServer:_handle_connection_async()
     local res = response:new(client, function()
       self:_remove_connection_entry(client)
     end)
-    local req, err_status, err_msg =
-      request.read_request_async(reader, client_ip, self._options, self._default_host)
+    local req, err_status, err_msg = request.read_request_async(reader, client_ip, self._options, self._default_host)
     if not req then
       if not client:is_closing() and err_status then
         res.headers:set("Connection", "close")

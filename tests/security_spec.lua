@@ -252,9 +252,7 @@ describe("security regressions", function()
 
     it("should validate browser URLs, allowed_hosts, and length limits", function()
       assert.is_true(webbrowser.validate_url("http://127.0.0.1:2255/static/1/doc%201%2F%1.md"))
-      assert.is_true(
-        webbrowser.validate_url("http://127.0.0.1:2255/", { allowed_hosts = { ["127.0.0.1"] = true } })
-      )
+      assert.is_true(webbrowser.validate_url("http://127.0.0.1:2255/", { allowed_hosts = { ["127.0.0.1"] = true } }))
       assert.is_false(
         webbrowser.validate_url("http://evil.example:2255/", { allowed_hosts = { ["127.0.0.1"] = true } })
       )
@@ -297,14 +295,8 @@ describe("security regressions", function()
       vim.fn.writefile({ "<h1>hello</h1>" }, vim.fs.joinpath(root_dir, "index.html"))
       vim.fn.writefile({ "TOP_SECRET" }, vim.fs.joinpath(sibling_dir, "secret.txt"))
       vim.fn.writefile({ "# SECRET MD" }, vim.fs.joinpath(sibling_dir, "secret.md"))
-      vim.uv.fs_symlink(
-        vim.fs.joinpath(sibling_dir, "secret.txt"),
-        vim.fs.joinpath(root_dir, "escape_link.txt")
-      )
-      vim.uv.fs_symlink(
-        vim.fs.joinpath(sibling_dir, "secret.md"),
-        vim.fs.joinpath(root_dir, "escape_link.md")
-      )
+      vim.uv.fs_symlink(vim.fs.joinpath(sibling_dir, "secret.txt"), vim.fs.joinpath(root_dir, "escape_link.txt"))
+      vim.uv.fs_symlink(vim.fs.joinpath(sibling_dir, "secret.md"), vim.fs.joinpath(root_dir, "escape_link.md"))
 
       mw = static("/static/1/", root_dir)
       md_mw = markdown_mw("/static/1/", root_dir, {
@@ -392,7 +384,7 @@ describe("security regressions", function()
       assert.is_nil(h3:find("data:image/svg", 1, true))
 
       local h4 = md_parser.render('```lua" onclick="alert(1)\ncode\n```')
-      assert.is_nil(h4:find('onclick=', 1, true))
+      assert.is_nil(h4:find("onclick=", 1, true))
     end)
 
     it("should emit all security headers, strict non-unsafe-inline CSP, and never reflect Connection header", function()
