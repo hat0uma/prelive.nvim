@@ -21,11 +21,10 @@ local function open_browser(url, opts)
     ["localhost"] = true,
     ["::1"] = true,
   }
-  webbrowser.open_system(url, function(obj)
-    if obj.code ~= 0 then
-      log.error("Failed to open the browser: %s", obj.stderr)
-    end
-  end, { allowed_hosts = allowed_hosts })
+  local _, err = webbrowser.open(url, { allowed_hosts = allowed_hosts })
+  if err then
+    log.error("Failed to open the browser: %s", err)
+  end
 end
 
 local function is_direct_preview_file(file, opts)

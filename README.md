@@ -198,9 +198,9 @@ require('prelive').setup {
 
 ### Commands
 
-- `:PreLiveGo [dir] [file]`: Start the server and open the specified directory or file (`.html`, `.md`, `.markdown`, etc.) in the browser. With 0 arguments, previews the current buffer (serving cwd if inside cwd, or the file's parent directory). With 1 file argument, automatically serves its parent directory and opens the file.
+- `:PreLiveGo [dir] [file]`: Start the server and open the specified directory or file (`.html`, `.md`, `.markdown`, etc.) via `vim.ui.open()`. With 0 arguments, previews the current buffer (serving cwd if inside cwd, or the file's parent directory). With 1 file argument, automatically serves its parent directory and opens the file.
 - `:PreLiveReload [dir]`: Force reload a served directory (defaults to cwd).
-- `:PreLiveStatus`: Show the status of the served directories and open one in the browser.
+- `:PreLiveStatus`: Show the status of the served directories and open one via `vim.ui.open()`.
 - `:PreLiveClose`: Select a directory to stop serving.
 - `:PreLiveCloseAll`: Stop serving all directories.
 - `:PreLiveLog`: Open the log file in a new tab.
@@ -236,7 +236,7 @@ local url = prelive.go(dir, file, opts)
 -- Preview a Neovim buffer directly (0 or nil for current buffer).
 prelive.preview_buffer(0)
 
--- Show the status of the served directories and open one in the browser.
+-- Show the status of the served directories and open one via `vim.ui.open()`.
 prelive.status()
 
 -- Select a directory to stop serving (using `vim.ui.select`).
