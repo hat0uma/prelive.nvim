@@ -366,6 +366,7 @@ body { margin: 0; padding: 0; min-height: 100vh; }
 .prelive-status[data-state="connected"] .prelive-status-dot { background-color: var(--success-fg); }
 .prelive-status[data-state="reconnecting"] .prelive-status-dot { background-color: var(--attention-fg); }
 .prelive-status[data-state="disconnected"] .prelive-status-dot { background-color: var(--danger-fg); }
+.prelive-status[data-state="missing"] .prelive-status-dot { background-color: var(--attention-fg); }
 
 @media print {
   .prelive-controls, .prelive-copy-btn { display: none !important; }

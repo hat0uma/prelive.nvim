@@ -58,8 +58,14 @@
   let currentTheme = readSavedTheme();
   applyTheme(currentTheme, false);
 
+  let missingNotice = null;
+  let missingRetry = 0;
   function setStatus(state, label) {
     if (!statusEl || !statusTextEl) return;
+    if (missingNotice && state === "connected") {
+      state = "missing";
+      label = "File missing";
+    }
     statusEl.dataset.state = state;
     statusTextEl.textContent = label;
   }
@@ -433,9 +439,32 @@
   let pendingUpdate = false;
   let rafApplyId = 0;
 
+  function markMissing() {
+    if (rafApplyId) cancelAnimationFrame(rafApplyId);
+    rafApplyId = 0;
+    if (missingNotice) return;
+    diagramViewer?.dialog.close();
+    missingNotice = document.createElement("p");
+    missingNotice.className = "markdown-body";
+    missingNotice.setAttribute("role", "status");
+    missingNotice.textContent = "File not found. Waiting for it to be restored…";
+    container.before(missingNotice);
+    container.hidden = true;
+    if (statusEl?.dataset.state === "connected") setStatus("connected", "Live");
+  }
+
+  function clearMissing() {
+    if (!missingNotice) return;
+    missingNotice.remove();
+    missingNotice = null;
+    container.hidden = false;
+    if (statusEl?.dataset.state === "missing") setStatus("connected", "Live");
+  }
+
   async function fetchAndPatch() {
     if (!config.fragmentUrl) return;
     if (isFetching) { pendingUpdate = true; return; }
+    clearTimeout(missingRetry);
     isFetching = true;
     pendingUpdate = false;
 
@@ -443,7 +472,8 @@
       const headers = { Accept: "text/html" };
       if (lastEtag) headers["If-None-Match"] = lastEtag;
       const res = await fetch(config.fragmentUrl, { method: "GET", cache: "no-store", headers });
-      if (res.status === 304) return;
+      if (res.status === 404) return markMissing();
+      if (res.status === 304) return clearMissing();
       if (!res.ok) return;
       const getHeader = (name) => (res.headers && typeof res.headers.get === "function" ? res.headers.get(name) : null);
       const isFragment = getHeader("X-Prelive-Fragment") === "1";
@@ -463,6 +493,7 @@
       if (rafApplyId) cancelAnimationFrame(rafApplyId);
       rafApplyId = requestAnimationFrame(() => {
         rafApplyId = 0;
+        clearMissing();
         const anchor = captureScrollAnchor();
         morphChildren(container, nextRoot);
         closeStaleViewer();
@@ -476,6 +507,12 @@
     } finally {
       isFetching = false;
       if (pendingUpdate) fetchAndPatch();
+      else if (missingNotice && !shutdown && !document.hidden) {
+        // Missing files eventually age out of the server's watcher.
+        missingRetry = setTimeout(() => {
+          if (missingNotice && !shutdown && !document.hidden) fetchAndPatch();
+        }, 5000);
+      }
     }
   }
 

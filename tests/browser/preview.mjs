@@ -59,6 +59,21 @@ try {
   await viewer.waitFor({ state: "hidden" });
   write("sequenceDiagram\n Alice->>Bob: Hello");
   await diagram.locator("svg").waitFor();
+  const missing = page.getByText("File not found.", { exact: false });
+  const status = page.locator("#prelive-status-text");
+  const moved = file + ".moved";
+  fs.renameSync(file, moved);
+  await missing.waitFor();
+  assert.equal(await status.textContent(), "File missing");
+  assert.equal(await diagram.isVisible(), false);
+  fs.renameSync(moved, file); // Unchanged ETag, restored via 304.
+  await diagram.waitFor();
+  assert.equal(await status.textContent(), "Live");
+  fs.unlinkSync(file);
+  await missing.waitFor();
+  write("graph LR\n X[Restored] --> Y");
+  await diagram.getByText("Restored").waitFor();
+  assert.equal(await missing.count(), 0);
   assert.deepEqual(errors, []);
   console.log("Browser preview checks passed");
 } finally {
