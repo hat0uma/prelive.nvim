@@ -316,8 +316,12 @@
           continue;
         }
 
-        const renderKey = `${themeName}:${source}`;
+        const renderKey = `${themeName}:${pre.textContent}`;
         const prevState = mermaidState.get(wrap);
+        if (prevState?.key === renderKey && prevState.error && prevState.error.isConnected) {
+          prevState.error.textContent = formatDiagramError(wrap, pre, source, prevState.message);
+          continue;
+        }
         if (prevState && prevState.key === renderKey && wrap.querySelector(".prelive-mermaid-svg")) {
           wrap.dataset.mermaidRendered = "true";
           continue;
@@ -367,16 +371,10 @@
           const errBox = document.createElement("div");
           errBox.className = "prelive-mermaid-error";
           const message = err?.message || String(err);
-          const line = Number(message.match(/\bline\s+(\d+)/i)?.[1]);
-          const fence = Number(wrap.dataset.sourceLine);
-          let location = "";
-          if (line > 0 && fence > 0) {
-            // Mermaid trims input and can report the line after EOF for incomplete syntax.
-            const leading = pre.textContent.match(/^\s*/)[0].split("\n").length - 1;
-            const offset = Math.min(line, source.split("\n").length);
-            location = ` near Markdown line ${fence + leading + offset}`;
+          errBox.textContent = formatDiagramError(wrap, pre, source, message);
+          if (/parse error|syntax error|lexical error|unknown diagram|no diagram type/i.test(message)) {
+            mermaidState.set(wrap, { key: renderKey, error: errBox, message });
           }
-          errBox.textContent = `Mermaid syntax error${location}: ${message}`;
           wrap.insertBefore(errBox, pre);
         }
       }
@@ -386,6 +384,19 @@
         renderMermaidBlocks();
       }
     }
+  }
+
+  function formatDiagramError(wrap, pre, source, message) {
+    const line = Number(message.match(/\bline\s+(\d+)/i)?.[1]);
+    const fence = Number(wrap.dataset.sourceLine);
+    let location = "";
+    if (line > 0 && fence > 0) {
+      // Mermaid trims input and can report the line after EOF for incomplete syntax.
+      const leading = pre.textContent.match(/^\s*/)[0].split("\n").length - 1;
+      const offset = Math.min(line, source.split("\n").length);
+      location = ` near Markdown line ${fence + leading + offset}`;
+    }
+    return `Mermaid syntax error${location}: ${message}`;
   }
 
   if (themeBtn) {
@@ -484,11 +495,48 @@
       (n) => !(n.nodeType === Node.ELEMENT_NODE && (n.classList.contains("prelive-copy-btn") || n.classList.contains("prelive-diagram-tools") || n.classList.contains("prelive-mermaid-svg") || n.classList.contains("prelive-mermaid-error")))
     );
     const newNodes = Array.from(newParent.childNodes);
+    // Match sibling diagrams by source in document order, including duplicates.
+    // Keep the ordinary positional path cheap for nodes without diagrams.
+    const isDiagram = n => n.nodeType === Node.ELEMENT_NODE && n.classList.contains("prelive-mermaid");
+    if (oldNodes.some(isDiagram)) {
+      const bySource = new Map();
+      for (let i = oldNodes.length - 1; i >= 0; i--) {
+        const node = oldNodes[i];
+        if (!isDiagram(node)) continue;
+        const key = node.querySelector("pre.mermaid")?.textContent;
+        if (!bySource.has(key)) bySource.set(key, []);
+        bySource.get(key).push(node);
+      }
+      const matches = newNodes.map(node => isDiagram(node)
+        ? bySource.get(node.querySelector("pre.mermaid")?.textContent)?.pop() : null);
+      const reserved = new Set(matches.filter(Boolean));
+      const moved = new Set();
+      let cursor = 0;
+      for (let i = 0; i < newNodes.length; i++) {
+        while (moved.has(oldNodes[cursor])) cursor++;
+        const current = oldNodes[cursor];
+        const match = matches[i];
+        if (match && match !== current) {
+          oldParent.insertBefore(match, current || null);
+          moved.add(match);
+          morphNode(match, newNodes[i]);
+        } else if (!current || (!match && reserved.has(current))) {
+          oldParent.insertBefore(newNodes[i].cloneNode(true), current || null);
+        } else {
+          morphNode(current, newNodes[i]);
+          cursor++;
+        }
+      }
+      for (; cursor < oldNodes.length; cursor++) {
+        if (!moved.has(oldNodes[cursor])) oldNodes[cursor].remove();
+      }
+      return;
+    }
     const maxLen = Math.max(oldNodes.length, newNodes.length);
     for (let i = 0; i < maxLen; i++) {
-      if (!newNodes[i] && oldNodes[i]) oldNodes[i].remove();
-      else if (newNodes[i] && !oldNodes[i]) oldParent.appendChild(newNodes[i].cloneNode(true));
-      else if (oldNodes[i] && newNodes[i]) morphNode(oldNodes[i], newNodes[i]);
+      if (!newNodes[i]) oldNodes[i].remove();
+      else if (!oldNodes[i]) oldParent.appendChild(newNodes[i].cloneNode(true));
+      else morphNode(oldNodes[i], newNodes[i]);
     }
   }
 

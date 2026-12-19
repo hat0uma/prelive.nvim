@@ -45,6 +45,11 @@ try {
   const width = () => viewport.locator("svg").evaluate(svg => svg.getBoundingClientRect().width);
   const initial = await width();
   assert.ok(initial > 1000);
+  const originalId = await diagram.locator("svg").getAttribute("id");
+  fs.appendFileSync(file, "\nUnrelated edit\n");
+  await page.locator("#markdown-body").getByText("Unrelated edit").waitFor();
+  assert.equal(await diagram.locator("svg").getAttribute("id"), originalId);
+  assert.ok(await viewer.isVisible());
   for (const format of ["svg", "png"]) {
     const pending = page.waitForEvent("download");
     await viewer.getByLabel("Download " + format.toUpperCase()).click();
@@ -111,6 +116,13 @@ try {
   request("rename");
   await both("Test");
   await tab.close();
+  const block = name => "~~~mermaid\ngraph LR\n A[" + name + "] --> B\n~~~\n\n";
+  fs.writeFileSync(file, block("Alpha") + block("Beta"));
+  await page.locator(".prelive-mermaid-svg").nth(1).waitFor();
+  await page.locator(".prelive-source-toggle").nth(1).click();
+  fs.writeFileSync(file, block("First") + block("Alpha") + block("Beta"));
+  await page.locator(".prelive-mermaid-svg").nth(2).waitFor({ state: "attached" });
+  assert.deepEqual(await page.locator("pre.mermaid:visible").allTextContents(), ["graph LR\n A[Beta] --> B"]);
   assert.deepEqual(errors, []);
   console.log("Browser preview checks passed");
 } finally {

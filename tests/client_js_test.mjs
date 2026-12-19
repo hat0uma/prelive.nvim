@@ -548,12 +548,17 @@ async function runTests() {
     const b = createMockBrowser({
       bodyHtml: '<div class="prelive-mermaid"><pre class="mermaid">bad syntax</pre></div>',
     });
+    let attempts = 0;
     b.setMermaidImpl(async () => {
+      attempts++;
       throw new Error("Parse error on line 1");
     });
     await new Promise((r) => setTimeout(r, 25));
     const errBox = b.article.querySelector(".prelive-mermaid-error");
     assert.ok(errBox && errBox.textContent.includes("Parse error on line 1"));
+    await b.pushUpdate('<div class="prelive-mermaid" data-source-line="7"><pre class="mermaid">bad syntax</pre></div><p>edit</p>');
+    assert.equal(attempts, 1);
+    assert.ok(errBox.textContent.includes("Markdown line 8"));
 
     b.setMermaidImpl(async (id, src) => ({ svg: `<svg data-id="${id}">${src}</svg>` }));
     await b.pushUpdate('<div class="prelive-mermaid"><pre class="mermaid">graph TD; A--&gt;B</pre></div>');
