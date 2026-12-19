@@ -387,6 +387,8 @@ function createMockBrowser({
   }
 
   let lastRequestHeaders = null;
+  let lastResponseTag = null;
+  let lastResponseBody = null;
   let reloadCalls = 0;
   let nextResponseIsFragment = true;
   const context = {
@@ -406,7 +408,13 @@ function createMockBrowser({
     cancelAnimationFrame: (id) => clearTimeout(id),
     fetch: async (_url, opts) => {
       lastRequestHeaders = opts?.headers || {};
-      const tag = `"etag-${nextSeq++}"`;
+      const body = currentFragmentHtml;
+      if (body !== lastResponseBody) {
+        lastResponseBody = body;
+        lastResponseTag = `"etag-${nextSeq++}"`;
+      }
+      const tag = lastResponseTag;
+      if (lastRequestHeaders["If-None-Match"] === tag) return { status: 304, ok: false };
       const isFrag = nextResponseIsFragment;
       nextResponseIsFragment = true;
       return {
@@ -424,7 +432,7 @@ function createMockBrowser({
             fetchErrorOnce = false;
             throw new Error("network aborted mid-body");
           }
-          return currentFragmentHtml;
+          return body;
         },
       };
     },
@@ -447,6 +455,7 @@ function createMockBrowser({
     getReloadCalls: () => reloadCalls,
     getEsClosedCount: () => esClosedCount,
     getLastRequestHeaders: () => lastRequestHeaders,
+    getLastResponseTag: () => lastResponseTag,
     setNextNonFragment: () => {
       nextResponseIsFragment = false;
     },
@@ -659,10 +668,15 @@ async function runTests() {
     assert.equal(b.scrollCalls.length, 0, "cursor event for unrelated doc must be ignored");
 
     // Failed res.text() must NOT commit the new ETag
-    const prevEtag = b.getLastRequestHeaders()["If-None-Match"];
+    const prevEtag = b.getLastResponseTag();
+    assert.ok(prevEtag);
+    const retryBody = '<p data-source-line="1">after recovery</p>';
     b.failNextFetchText();
-    await b.pushUpdate('<p data-source-line="1">after failure</p>', 6);
-    await b.pushUpdate('<p data-source-line="1">after recovery</p>', 7);
+    await b.pushUpdate(retryBody, 6);
+    assert.notEqual(b.getLastResponseTag(), prevEtag);
+    assert.ok(b.article.querySelector(".prelive-mermaid-svg"));
+    await b.pushUpdate(retryBody, 7);
+    assert.equal(b.getLastRequestHeaders()["If-None-Match"], prevEtag);
     assert.equal(b.article.textContent, "after recovery");
 
     // Non-fragment HTML response (e.g. index.html without X-Prelive-Fragment: 1) must reload instead of morphing
