@@ -143,7 +143,8 @@ return function(path, rootdir, opts)
 
     req._resolved_file = target_file
 
-    res.headers:set("Cache-Control", "no-cache")
+    -- Full pages, fragments and raw source can all contain unsaved edits.
+    res.headers:set("Cache-Control", "no-store")
     if mode == "fragment" then
       res.headers:set("X-Prelive-Fragment", "1")
     end

@@ -76,6 +76,11 @@ function PreLiveServer:new(host, port, opts)
   local md_opts = (is_full_config and opts.markdown) or vim.deepcopy(config.defaults.markdown)
   local sec_opts = (is_full_config and opts.security) or vim.deepcopy(config.defaults.security)
   local watch_opts = (is_full_config and opts.watcher) or vim.deepcopy(config.defaults.watcher)
+  if not config.is_loopback(host) and sec_opts.allow_remote_buffers ~= true then
+    md_opts = vim.deepcopy(md_opts)
+    md_opts.live_buffer_sync = false
+    md_opts.sync_scroll = false
+  end
 
   return setmetatable({
     _dirs = {},

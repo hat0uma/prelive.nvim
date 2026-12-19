@@ -170,6 +170,11 @@ require('prelive').setup {
     --- @type boolean
     allow_remote = false,
 
+    --- Also share unsaved Markdown edits and cursor events on non-loopback servers.
+    --- Enable only when every client is trusted. This server has no authentication.
+    --- @type boolean
+    allow_remote_buffers = false,
+
     --- Enforce Host header allowlist (DNS rebinding protection).
     --- @type boolean
     validate_host = true,

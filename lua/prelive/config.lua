@@ -11,6 +11,10 @@ local LOOPBACK_HOSTS = {
   ["localhost"] = true,
 }
 
+function M.is_loopback(host)
+  return LOOPBACK_HOSTS[host:lower()] == true
+end
+
 --- Host used when a non-loopback host is configured without `security.allow_remote`.
 local FALLBACK_HOST = "127.0.0.1"
 
@@ -128,6 +132,11 @@ M.defaults = {
     --- @type boolean
     allow_remote = false,
 
+    --- Also share unsaved Markdown edits and cursor events on non-loopback servers.
+    --- Enable only when every client is trusted. This server has no authentication.
+    --- @type boolean
+    allow_remote_buffers = false,
+
     --- Enforce Host header allowlist (DNS rebinding protection).
     --- @type boolean
     validate_host = true,
@@ -196,7 +205,8 @@ local function validate_config(cfg)
   end, false, 'boolean | "safe"')
   util.validate("markdown.extensions", cfg.markdown.extensions, "table", false)
 
-  if not cfg.security.allow_remote and not LOOPBACK_HOSTS[cfg.server.host:lower()] then
+  util.validate("security.allow_remote_buffers", cfg.security.allow_remote_buffers, "boolean", false)
+  if not cfg.security.allow_remote and not M.is_loopback(cfg.server.host) then
     -- Notify instead of raising, so users get a readable message rather than a
     -- Lua stack trace, and keep the plugin usable on a safe loopback address.
     vim.notify(

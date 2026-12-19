@@ -88,6 +88,9 @@ describe("PreLiveServer E2E integration (Markdown, SSE, Security)", function()
       )
     )
     assert.is_truthy(raw_res:find("HTTP/1.1 200", 1, true))
+    for _, response in ipairs({ full_res, frag_res, raw_res }) do
+      assert.is_truthy(response:find("Cache-Control: no-store", 1, true))
+    end
     assert.is_truthy(raw_res:find("text/markdown", 1, true))
     assert.is_truthy(raw_res:find("# Hello World", 1, true))
   end)

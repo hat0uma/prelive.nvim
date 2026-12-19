@@ -269,6 +269,19 @@ describe("security regressions", function()
       end
     end)
 
+    it("requires separate consent for remote buffer and cursor sync without changing local previews", function()
+      local cfg = vim.deepcopy(config.defaults)
+      cfg.security.allow_remote = true
+      local remote = PreLiveServer:new("0.0.0.0", 0, cfg)
+      assert.is_false(remote._markdown_options.live_buffer_sync)
+      assert.is_false(remote._markdown_options.sync_scroll)
+      for _, host in ipairs({ "127.0.0.1", "::1", "localhost" }) do
+        assert.is_true(PreLiveServer:new(host, 0, cfg)._markdown_options.live_buffer_sync)
+      end
+      cfg.security.allow_remote_buffers = true
+      assert.is_true(PreLiveServer:new("0.0.0.0", 0, cfg)._markdown_options.live_buffer_sync)
+    end)
+
     it("should block binding to non-loopback host unless security.allow_remote = true", function()
       -- Rejected without raising: warns and falls back to loopback.
       local notified ---@type string?
