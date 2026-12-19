@@ -247,11 +247,8 @@ function M.render_page(opts)
   local initial_source = util.escape_html(opts.initial_source or "")
   local modulepreload = ""
   if (opts.backend or "js") == "js" and opts.bundled_js and plantuml_integrity ~= "" then
-    modulepreload = string.format(
-      '  <link rel="modulepreload" href="%splantuml.js" integrity="%s">\n',
-      js_base,
-      plantuml_integrity
-    )
+    modulepreload =
+      string.format('  <link rel="modulepreload" href="%splantuml.js" integrity="%s">\n', js_base, plantuml_integrity)
   end
 
   return table.concat({

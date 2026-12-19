@@ -102,9 +102,7 @@ describe("PlantUML preview configuration and template", function()
     assert.is_truthy(
       cdn_csp:find("script-src 'self' 'wasm-unsafe-eval' https://cdn.jsdelivr.net https://plantuml.github.io;", 1, true)
     )
-    assert.is_truthy(
-      cdn_csp:find("connect-src 'self' https://cdn.jsdelivr.net https://plantuml.github.io;", 1, true)
-    )
+    assert.is_truthy(cdn_csp:find("connect-src 'self' https://cdn.jsdelivr.net https://plantuml.github.io;", 1, true))
 
     local cli_csp = template.build_csp_header({ backend = "cli" })
     assert.is_truthy(cli_csp:find("script-src 'self';", 1, true))
