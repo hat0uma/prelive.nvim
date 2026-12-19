@@ -3,7 +3,8 @@ import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
 
-const clientJsCode = fs.readFileSync(path.resolve("assets/markdown/client.js"), "utf8");
+const asset = file => fs.readFileSync(path.resolve("assets/markdown", file), "utf8");
+const clientJsCode = ['(() => { "use strict";', ...asset("client.list").trim().split(/\s+/).map(asset), "})();"].join("\n");
 
 // Minimal DOM & Browser Environment Mock capable of executing assets/markdown/client.js directly
 function createMockBrowser({

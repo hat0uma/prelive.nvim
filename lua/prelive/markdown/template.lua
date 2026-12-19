@@ -36,7 +36,16 @@ function M.load_asset(rel_path)
 end
 
 local CSS = M.load_asset("assets/markdown/style.css")
-local JS = M.load_asset("assets/markdown/client.js")
+-- Keep a single script request and private scope without a build-time dependency.
+local function load_client()
+  local parts = { '(() => { "use strict";' }
+  for file in M.load_asset("assets/markdown/client.list"):gmatch("%S+") do
+    parts[#parts + 1] = M.load_asset("assets/markdown/" .. file)
+  end
+  parts[#parts + 1] = "})();"
+  return table.concat(parts, "\n")
+end
+local JS = load_client()
 local MERMAID_JS = nil
 
 --- Return filesystem path to the bundled offline Mermaid library.
