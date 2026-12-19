@@ -10,6 +10,7 @@ function createMockBrowser({
   bodyHtml = "",
   mermaidSrc = "/__prelive/mermaid.min.js",
   initialTheme = "",
+  mermaidTheme = "auto",
   docPath = "doc.md",
   failFirstScriptLoad = false,
 } = {}) {
@@ -263,6 +264,7 @@ function createMockBrowser({
   doc.body.setAttribute("data-fragment-url", "/static/1/doc.md?fragment=1");
   doc.body.setAttribute("data-mermaid-src", mermaidSrc);
   doc.body.setAttribute("data-doc-path", docPath);
+  doc.body.setAttribute("data-mermaid-theme", mermaidTheme);
 
   const article = new MockElement("article");
   article.setAttribute("id", "markdown-body");
@@ -667,7 +669,19 @@ async function runTests() {
     assert.ok(b.esCreatedUrls.at(-1).includes("gen=8"), `expected reconnect with gen=8, got ${b.esCreatedUrls.at(-1)}`);
   }
 
-  console.log("PASS: All 8 client.js Mermaid & DOM morphing integration scenarios passed!");
+  // A fixed diagram theme is independent of preview and system changes.
+  {
+    const b = createMockBrowser({
+      mermaidTheme: "forest",
+      bodyHtml: '<div class="prelive-mermaid"><pre class="mermaid">graph TD; A--&gt;B</pre></div>',
+    });
+    await new Promise((r) => setTimeout(r, 25));
+    await b.toggleOsDark(true);
+    await b.clickTheme();
+    assert.deepEqual(b.renderCalls.map(call => call.theme), ["forest"]);
+  }
+
+  console.log("PASS: All 9 client.js Mermaid & DOM morphing integration scenarios passed!");
 }
 
 runTests().catch((err) => {

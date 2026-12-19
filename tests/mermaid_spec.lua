@@ -61,11 +61,13 @@ describe("markdown Mermaid preview", function()
   it("should include Mermaid script tag and strict client rendering logic", function()
     local page = template.render_page({
       title = "Mermaid",
+      mermaid_theme = "forest",
       body_html = '<div class="prelive-mermaid"><pre class="mermaid">graph TD; A-->B</pre></div>',
       events_url = "/events/1",
       fragment_url = "/static/1/README.md?fragment=1",
       mermaid_src = "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js",
     })
+    assert.is_truthy(page:find('data-mermaid-theme="forest"', 1, true))
     assert.is_nil(page:find('<script src="https://cdn.jsdelivr.net', 1, true))
     assert.is_truthy(
       page:find('data-mermaid-src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"', 1, true)

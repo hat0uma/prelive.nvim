@@ -414,6 +414,11 @@ body { margin: 0; padding: 0; min-height: 100vh; }
 }
 
 .markdown-body .prelive-mermaid-svg { cursor: zoom-in; }
+body[data-mermaid-theme="dark"] { --diagram-bg: #161b22; }
+body:is([data-mermaid-theme="default"], [data-mermaid-theme="forest"],
+        [data-mermaid-theme="neutral"], [data-mermaid-theme="base"]) { --diagram-bg: #fff; }
+.markdown-body .prelive-mermaid-svg,
+.prelive-viewport { background-color: var(--diagram-bg, var(--bg-muted)); }
 .markdown-body .prelive-mermaid-svg:hover,
 .markdown-body .prelive-mermaid-svg:focus-visible { border-color: var(--accent-fg); }
 

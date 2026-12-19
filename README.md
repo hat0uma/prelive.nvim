@@ -154,6 +154,10 @@ require('prelive').setup {
       --- @type boolean
       enabled = true,
 
+      --- Follow the preview theme or choose a fixed Mermaid theme.
+      --- @type "auto" | "default" | "dark" | "forest" | "neutral" | "base"
+      theme = "auto",
+
       --- Optional override URL or local file path to `mermaid.min.js`.
       --- When nil (default), serves bundled offline Mermaid v11.17.2 (MIT).
       --- @type string?

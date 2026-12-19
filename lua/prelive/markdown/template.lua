@@ -193,7 +193,7 @@ function M.get_js()
 end
 
 --- Render full HTML document wrapping a rendered Markdown fragment.
---- @param opts { title: string, body_html: string, events_url: string, fragment_url: string, etag?: string, theme?: string, sync_scroll?: boolean, mermaid_src?: string, doc_path?: string }
+--- @param opts { title: string, body_html: string, events_url: string, fragment_url: string, etag?: string, theme?: string, sync_scroll?: boolean, mermaid_src?: string, mermaid_theme?: string, doc_path?: string }
 --- @return string
 function M.render_page(opts)
   local title = util.escape_html(opts.title or "Markdown Preview")
@@ -236,6 +236,8 @@ function M.render_page(opts)
     sync_scroll,
     '" data-mermaid-src="',
     mermaid_src_attr,
+    '" data-mermaid-theme="',
+    util.escape_html(opts.mermaid_theme or "auto"),
     '" data-doc-path="',
     doc_path_attr,
     '">\n',

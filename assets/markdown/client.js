@@ -80,11 +80,13 @@
   let pendingMermaidRender = false;
   let lastInitializedTheme = null;
 
-  function isDarkThemeActive() {
+  function diagramTheme() {
+    const fixed = root.dataset.mermaidTheme;
+    if (fixed && fixed !== "auto") return fixed;
     const attr = document.documentElement.dataset.theme;
-    if (attr === "dark") return true;
-    if (attr === "light") return false;
-    return darkSchemeQuery.matches;
+    if (attr === "dark") return "dark";
+    if (attr === "light") return "default";
+    return darkSchemeQuery.matches ? "dark" : "default";
   }
 
   function ensureMermaidLoaded() {
@@ -139,7 +141,7 @@
       canvas.width = Math.ceil(width * scale);
       canvas.height = Math.ceil(height * scale);
       const ctx = canvas.getContext("2d");
-      ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue("--bg-default");
+      ctx.fillStyle = getComputedStyle(original.parentNode).backgroundColor;
       ctx.fillRect(0, 0, canvas.width, canvas.height);
       ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
       blob = await new Promise(resolve => canvas.toBlob(resolve, "image/png"));
@@ -251,7 +253,7 @@
   }
 
   function isMermaidRenderStale(wrap, pre, source, themeName) {
-    const latestTheme = isDarkThemeActive() ? "dark" : "default";
+    const latestTheme = diagramTheme();
     const latestSource = pre.isConnected ? (pre.textContent || "").trim() : "";
     return !wrap.isConnected || !pre.isConnected || latestSource !== source || latestTheme !== themeName;
   }
@@ -288,7 +290,7 @@
         return;
       }
 
-      const themeName = isDarkThemeActive() ? "dark" : "default";
+      const themeName = diagramTheme();
       if (lastInitializedTheme !== themeName) {
         try {
           mermaidLib.initialize({

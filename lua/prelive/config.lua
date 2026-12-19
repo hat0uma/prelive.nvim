@@ -111,6 +111,10 @@ M.defaults = {
       --- @type boolean
       enabled = true,
 
+      --- Follow the preview theme or choose a fixed Mermaid theme.
+      --- @type "auto" | "default" | "dark" | "forest" | "neutral" | "base"
+      theme = "auto",
+
       --- Optional override URL or local file path to `mermaid.min.js`.
       --- When nil (default), serves the bundled offline Mermaid v11.17.2 from `/__prelive/mermaid.min.js`.
       --- @type string?
@@ -183,6 +187,10 @@ local function validate_config(cfg)
   util.validate("markdown.theme", cfg.markdown.theme, function(v)
     return v == "auto" or v == "light" or v == "dark"
   end, false, '"auto" | "light" | "dark"')
+  local diagram_themes = { auto = true, default = true, dark = true, forest = true, neutral = true, base = true }
+  util.validate("markdown.mermaid.theme", cfg.markdown.mermaid.theme, function(v)
+    return diagram_themes[v] == true
+  end, false, "a supported Mermaid theme or auto")
   util.validate("markdown.allow_raw_html", cfg.markdown.allow_raw_html, function(v)
     return type(v) == "boolean" or v == "safe"
   end, false, 'boolean | "safe"')
