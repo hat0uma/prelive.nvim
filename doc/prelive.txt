@@ -1,5 +1,5 @@
 *prelive.txt*
-                         For Neovim >= 0.10.1    Last change: 2026 December 07
+                         For Neovim >= 0.10.1    Last change: 2026 December 19
 
 ==============================================================================
 Table of Contents                                  *prelive-table-of-contents*
