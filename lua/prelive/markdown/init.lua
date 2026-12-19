@@ -102,12 +102,17 @@ end
 
 --- Remove any stored buffer entry previously associated with `bufnr`.
 --- @param bufnr integer
-function MarkdownService:_clear_buffer_entry(bufnr)
+--- @param notify? boolean
+function MarkdownService:_clear_buffer_entry(bufnr, notify)
   local prev_path = self._buf_paths[bufnr]
   if prev_path then
     local existing = self._buffers[prev_path]
     if existing and existing.bufnr == bufnr then
       self._buffers[prev_path] = nil
+      self:invalidate(prev_path)
+      if notify and self._on_buffer_change then
+        self._on_buffer_change(prev_path, false)
+      end
     end
     self._buf_paths[bufnr] = nil
   end
@@ -126,13 +131,13 @@ function MarkdownService:sync_buffer(bufnr, notify, is_saved)
   end
   local name = vim.api.nvim_buf_get_name(bufnr)
   if name == "" or not util.is_markdown_file(name, self._opts.extensions) then
-    self:_clear_buffer_entry(bufnr)
+    self:_clear_buffer_entry(bufnr, true)
     return
   end
 
   local abs_path = util.normalize_dir(vim.uv.fs_realpath(name) or name)
   if self._buf_paths[bufnr] and self._buf_paths[bufnr] ~= abs_path then
-    self:_clear_buffer_entry(bufnr)
+    self:_clear_buffer_entry(bufnr, true)
   end
 
   local is_modified = vim.bo[bufnr].modified
@@ -237,14 +242,8 @@ function MarkdownService:attach_autocmds()
   vim.api.nvim_create_autocmd("BufFilePost", {
     group = self._augroup,
     callback = function(ev)
-      if self._buf_paths[ev.buf] then
-        self:sync_buffer(ev.buf, false, false)
-      else
-        local name = vim.api.nvim_buf_is_valid(ev.buf) and vim.api.nvim_buf_get_name(ev.buf) or ""
-        if name ~= "" and util.is_markdown_file(name, self._opts.extensions) then
-          self:sync_buffer(ev.buf, false, false)
-        end
-      end
+      self._last_cursor_line[ev.buf] = nil
+      self:sync_buffer(ev.buf, true, false)
     end,
   })
 
@@ -265,17 +264,7 @@ function MarkdownService:attach_autocmds()
       self._debounce_timers[ev.buf] = nil
       self._cursor_timers[ev.buf] = nil
       self._last_cursor_line[ev.buf] = nil
-      local prev = self._buf_paths[ev.buf]
-      self:_clear_buffer_entry(ev.buf)
-      if prev then
-        self:invalidate(prev)
-      end
-      local buf_name = vim.api.nvim_buf_is_valid(ev.buf) and vim.api.nvim_buf_get_name(ev.buf) or (ev.file or "")
-      if buf_name ~= "" then
-        local abs_path = util.normalize_dir(vim.uv.fs_realpath(buf_name) or buf_name)
-        self._buffers[abs_path] = nil
-        self:invalidate(abs_path)
-      end
+      self:_clear_buffer_entry(ev.buf, true)
     end,
   })
 

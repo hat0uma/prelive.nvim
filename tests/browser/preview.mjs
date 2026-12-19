@@ -96,6 +96,21 @@ try {
   write("graph LR\n X[Restored] --> Y");
   await diagram.getByText("Restored").waitFor();
   assert.equal(await missing.count(), 0);
+  const request = name => fs.writeFileSync(path.join(dir, name), "");
+  const tab = await browser.newPage();
+  tab.setDefaultTimeout(8000);
+  await tab.goto(url, { waitUntil: "domcontentloaded" });
+  const both = title => Promise.all([page, tab].map(p => p.getByRole("heading", { name: title }).waitFor()));
+  await both("Test");
+  request("edit");
+  await both("Unsaved");
+  request("discard");
+  await both("Test");
+  request("edit");
+  await both("Unsaved");
+  request("rename");
+  await both("Test");
+  await tab.close();
   assert.deepEqual(errors, []);
   console.log("Browser preview checks passed");
 } finally {
