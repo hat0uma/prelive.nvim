@@ -122,6 +122,35 @@
 
   let diagramViewer = null;
 
+  async function exportDiagram(original, width, height, format) {
+    const svg = original.cloneNode(true);
+    svg.style.maxWidth = "none";
+    svg.setAttribute("width", Math.ceil(width));
+    svg.setAttribute("height", Math.ceil(height));
+    const xml = new XMLSerializer().serializeToString(svg);
+    let blob = new Blob([xml], { type: "image/svg+xml;charset=utf-8" });
+    if (format === "png") {
+      const image = new Image();
+      image.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(xml);
+      await image.decode();
+      // Bound bitmap memory for very large diagrams.
+      const scale = Math.min(2, 8192 / Math.max(width, height), Math.sqrt(16000000 / (width * height)));
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.ceil(width * scale);
+      canvas.height = Math.ceil(height * scale);
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue("--bg-default");
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+      blob = await new Promise(resolve => canvas.toBlob(resolve, "image/png"));
+    }
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(blob);
+    link.download = "diagram." + format;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+  }
+
   function openDiagram(box) {
     const original = box.querySelector("svg");
     if (!original || diagramViewer?.dialog.open) return;
@@ -134,11 +163,13 @@
         <button type="button" aria-label="Reset zoom">100%</button>
         <button type="button" aria-label="Zoom in">+</button>
         <button type="button" aria-label="Fit diagram">Fit</button>
+        <button type="button" aria-label="Download SVG">SVG</button>
+        <button type="button" aria-label="Download PNG">PNG</button>
         <button type="button" aria-label="Close diagram" autofocus>Close</button>
       </div>
       <div class="prelive-viewport" tabindex="0"><div></div></div>`;
     const viewport = dialog.querySelector(".prelive-viewport");
-    const [minus, reset, plus, fit, close] = dialog.querySelectorAll("button");
+    const [minus, reset, plus, fit, saveSvg, savePng, close] = dialog.querySelectorAll("button");
     // Isolate Mermaid's style rules and marker IDs from the inline diagram.
     const svg = original.cloneNode(true);
     viewport.firstElementChild.attachShadow({ mode: "open" }).append(svg);
@@ -163,6 +194,20 @@
     reset.onclick = () => zoom(1);
     fit.onclick = () => zoom(Math.min(viewport.clientWidth / width, viewport.clientHeight / height, 1));
     close.onclick = () => dialog.close();
+    for (const button of [saveSvg, savePng]) {
+      const label = button.textContent;
+      button.onclick = async () => {
+        button.disabled = true;
+        try {
+          await exportDiagram(original, width, height, label.toLowerCase());
+        } catch (_err) {
+          button.textContent = "Failed";
+          setTimeout(() => { button.textContent = label; }, 2000);
+        } finally {
+          button.disabled = false;
+        }
+      };
+    }
     viewport.addEventListener("wheel", (event) => {
       if (event.ctrlKey || !event.deltaY) return;
       event.preventDefault();

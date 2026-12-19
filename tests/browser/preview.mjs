@@ -45,6 +45,18 @@ try {
   const width = () => viewport.locator("svg").evaluate(svg => svg.getBoundingClientRect().width);
   const initial = await width();
   assert.ok(initial > 1000);
+  for (const format of ["svg", "png"]) {
+    const pending = page.waitForEvent("download");
+    await viewer.getByLabel("Download " + format.toUpperCase()).click();
+    const download = await pending;
+    assert.equal(download.suggestedFilename(), "diagram." + format);
+    const bytes = fs.readFileSync(await download.path());
+    if (format === "svg") assert.match(bytes.toString(), /Step11/);
+    else {
+      assert.equal(bytes.toString("hex", 0, 8), "89504e470d0a1a0a");
+      assert.ok(bytes.readUInt32BE(16) >= initial);
+    }
+  }
   await viewer.getByText("Fit").click();
   assert.ok(await width() < 390);
   await viewer.getByLabel("Reset zoom").click();

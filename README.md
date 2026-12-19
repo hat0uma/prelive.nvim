@@ -13,7 +13,7 @@
   - GitHub alerts (`NOTE`, `TIP`, `IMPORTANT`, `WARNING`, `CAUTION`) and angle-bracket URL links.
   - Embedded HTML including headings (h1–h6), collapsible details, summaries, keyboard keys, aligned paragraphs, images and tables.
   - Offline Tree-sitter syntax highlighting for fenced code blocks (automatically uses installed Neovim parsers) and Mermaid diagram preview (`securityLevel: "strict"`, theme-synced, bundled Mermaid v11.17.2 for 100% offline rendering).
-  - Use Source to inspect a diagram and Copy to copy its Mermaid text. Click a Mermaid diagram or press Enter to open it at full size. Use the wheel or buttons to zoom, drag to pan, Fit to see the entire diagram, and Esc to close.
+  - Use Source to inspect a diagram and Copy to copy its Mermaid text. Click a Mermaid diagram or press Enter to open it at full size. Use the wheel or buttons to zoom, drag to pan, Fit to see the entire diagram, and Esc to close. Save the diagram as SVG or PNG from the viewer.
   - Browser UI theme toggle (**Auto / Light / Dark**, persisted in `localStorage`) and hover **Copy** button on code blocks.
   - Automatic `README.md` rendering when `index.html` is absent, plus `?raw=1` and `?fragment=1` endpoints.
 - **Asynchronous & non-blocking**: Implemented in Lua using `vim.uv`, keeping Neovim's UI responsive.
