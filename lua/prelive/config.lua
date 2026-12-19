@@ -8,6 +8,7 @@ M.LOG_FILE_PATH = vim.fs.joinpath(ok_log_dir and log_dir or vim.fn.stdpath("cach
 local LOOPBACK_HOSTS = {
   ["127.0.0.1"] = true,
   ["::1"] = true,
+  ["[::1]"] = true,
   ["localhost"] = true,
 }
 
@@ -193,6 +194,10 @@ local function validate_config(cfg)
     return type(v) == "number" and v >= 0 and v <= 65535 and math.floor(v) == v
   end, false, "integer between 0 and 65535")
 
+  util.validate("markdown", cfg.markdown, "table", false)
+  util.validate("markdown.mermaid", cfg.markdown.mermaid, "table", false)
+  util.validate("markdown.mermaid.enabled", cfg.markdown.mermaid.enabled, "boolean", false)
+  util.validate("markdown.mermaid.src", cfg.markdown.mermaid.src, "string", true)
   util.validate("markdown.theme", cfg.markdown.theme, function(v)
     return v == "auto" or v == "light" or v == "dark"
   end, false, '"auto" | "light" | "dark"')

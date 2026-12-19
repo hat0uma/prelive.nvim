@@ -137,7 +137,10 @@ function M.resolve_mermaid_source(mermaid_cfg)
         csp_origin = origin,
       }
     end
-    if configured:match("^[%a][%w%+%-%.]*://") or configured:match("^https://") then
+    -- Classify before fnamemodify, which can resolve UNC paths on Windows.
+    local path = configured:gsub("\\", "/")
+    local drive = path:match("^%a:/") and not path:match("^%a://")
+    if path:match("^//") or (not drive and path:match("^%a[%w+.-]*:")) then
       return {
         enabled = true,
         kind = "bundled",

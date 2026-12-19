@@ -275,7 +275,8 @@ describe("security regressions", function()
       local remote = PreLiveServer:new("0.0.0.0", 0, cfg)
       assert.is_false(remote._markdown_options.live_buffer_sync)
       assert.is_false(remote._markdown_options.sync_scroll)
-      for _, host in ipairs({ "127.0.0.1", "::1", "localhost" }) do
+      for _, host in ipairs({ "127.0.0.1", "::1", "[::1]", "localhost" }) do
+        assert.is_true(config.is_loopback(host))
         assert.is_true(PreLiveServer:new(host, 0, cfg)._markdown_options.live_buffer_sync)
       end
       cfg.security.allow_remote_buffers = true

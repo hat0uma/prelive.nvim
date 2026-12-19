@@ -2,6 +2,41 @@ local parser = require("prelive.markdown.parser")
 local template = require("prelive.markdown.template")
 
 describe("markdown Mermaid preview", function()
+  it("reports the specific invalid configuration field", function()
+    local config = require("prelive.config")
+    for _, case in ipairs({
+      { false, "markdown.mermaid" },
+      { { enabled = "false" }, "markdown.mermaid.enabled" },
+      { { src = 42 }, "markdown.mermaid.src" },
+      { { theme = "unknown" }, "markdown.mermaid.theme" },
+    }) do
+      local ok, err = pcall(config.setup, { markdown = { mermaid = case[1] } })
+      assert.is_false(ok)
+      assert.is_truthy(tostring(err):find(case[2], 1, true), tostring(err))
+    end
+  end)
+
+  it("rejects network paths and non-HTTPS schemes before local path resolution", function()
+    for _, src in ipairs({
+      "//cdn.invalid/lib.js",
+      [[\\server\share\lib.js]],
+      [[/\server\lib.js]],
+      "javascript:void(0)",
+      "data:text/plain,abc",
+      "file:/tmp/lib.js",
+      "http://example.org/lib.js",
+    }) do
+      local result = template.resolve_mermaid_source({ src = src })
+      assert.are_equal("bundled", result.kind, src)
+      assert.are_equal(src, result.invalid_url)
+      assert.is_nil(result.path)
+    end
+    for _, src in ipairs({ "vendor/lib.js", "/tmp/lib.js", "C:/vendor/lib.js", [[C:\vendor\lib.js]] }) do
+      assert.are_equal("local", template.resolve_mermaid_source({ src = src }).kind, src)
+    end
+    assert.are_equal("https", template.resolve_mermaid_source({ src = "https://example.org/lib.js" }).kind)
+  end)
+
   it("keeps diagram source literal inside alerts following HTML headings", function()
     local md = '<h2 align="center">Flow</h2>\n> [!TIP]\n> ~~~mermaid\n> graph LR\n> A[<b>one</b>] --> B\n> ~~~'
     local result = parser.parse(md)
