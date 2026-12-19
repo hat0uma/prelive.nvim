@@ -322,13 +322,11 @@ The following functions are available for use in Lua:
 <
 
 
-
-Note (`reload_mode = "morph"`): Morph mode patches `morph_selector` and
-`document.title` without a full reload, and automatically falls back to a
-full reload if `<head>` inline `<style>` content or stylesheet/script URLs
-change. Because content changes inside external CSS/JS files with unchanged
-URLs cannot be detected, use `reload_mode = "full"` when editing external
-CSS/JS files.
+  **Note (reload_mode = "morph")**: Morph mode patches `morph_selector` and
+  `document.title` without a full reload, and automatically falls back to a full
+  reload if `<head>` inline `<style>` content or stylesheet/script URLs change.
+  Because content changes inside external CSS/JS files with unchanged URLs cannot
+  be detected, use `reload_mode = "full"` when editing external CSS/JS files.
 
 🤝 CONTRIBUTING                     *prelive-prelive.nvim-🤝-contributing*
 
@@ -340,6 +338,24 @@ To run the test suite locally without external plugins:
 >sh
     nvim --headless --clean -u NONE -c "luafile tests/runner.lua"
 <
+
+Run the Markdown client tests with Node.js. The browser test also requires
+Chrome and Neovim on the test machine. It starts a temporary loopback server
+and checks diagram navigation, live edits and file recovery.
+
+>sh
+    node tests/client_js_test.mjs
+    npm ci --prefix tests/browser --ignore-scripts
+    node tests/browser/preview.mjs
+    npx --prefix tests/browser --no-install playwright-core install firefox webkit
+    node tests/browser/preview.mjs firefox
+    node tests/browser/preview.mjs webkit
+<
+
+The Chrome run includes a rapid-edit test with 51 diagrams and 1,000
+paragraphs. Set `PRELIVE_STRESS_SECONDS=300` before running it to sample the
+JavaScript and Lua heaps after garbage collection for five minutes. These
+measurements exclude native memory and GPU allocations.
 
 ==============================================================================
 2. Links                                                       *prelive-links*
