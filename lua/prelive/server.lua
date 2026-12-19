@@ -1,5 +1,6 @@
 local HTTPResponse = require("prelive.core.http.response")
 local MarkdownService = require("prelive.markdown")
+local PlantumlService = require("prelive.plantuml")
 local Watcher = require("prelive.watcher")
 local config = require("prelive.config")
 local fs_util = require("prelive.core.http.util.fs")
@@ -7,6 +8,7 @@ local http = require("prelive.core.http")
 local log = require("prelive.core.log")
 local md_parser = require("prelive.markdown.parser")
 local md_template = require("prelive.markdown.template")
+local plantuml_template = require("prelive.plantuml.template")
 local url_util = require("prelive.core.http.util.url")
 local util = require("prelive.util")
 
@@ -57,9 +59,11 @@ end
 --- @field _keepalive_timer uv.uv_timer_t | nil
 --- @field _http_options prelive.Config.Http
 --- @field _markdown_options prelive.Config.Markdown
+--- @field _plantuml_options prelive.Config.Plantuml
 --- @field _security_options prelive.Config.Security
 --- @field _watcher_options prelive.Config.Watcher
 --- @field _markdown_service prelive.MarkdownService | nil
+--- @field _plantuml_service prelive.PlantumlService | nil
 local PreLiveServer = {}
 PreLiveServer.__index = PreLiveServer
 
@@ -74,12 +78,15 @@ function PreLiveServer:new(host, port, opts)
   local is_full_config = opts.http ~= nil
   local http_opts = is_full_config and opts.http or opts
   local md_opts = (is_full_config and opts.markdown) or vim.deepcopy(config.defaults.markdown)
+  local puml_opts = (is_full_config and opts.plantuml) or vim.deepcopy(config.defaults.plantuml)
   local sec_opts = (is_full_config and opts.security) or vim.deepcopy(config.defaults.security)
   local watch_opts = (is_full_config and opts.watcher) or vim.deepcopy(config.defaults.watcher)
   if not config.is_loopback(host) and sec_opts.allow_remote_buffers ~= true then
     md_opts = vim.deepcopy(md_opts)
     md_opts.live_buffer_sync = false
     md_opts.sync_scroll = false
+    puml_opts = vim.deepcopy(puml_opts)
+    puml_opts.live_buffer_sync = false
   end
 
   return setmetatable({
@@ -92,10 +99,14 @@ function PreLiveServer:new(host, port, opts)
     _keepalive_timer = nil,
     _http_options = http_opts,
     _markdown_options = md_opts,
+    _plantuml_options = puml_opts,
     _security_options = sec_opts,
     _watcher_options = watch_opts,
     _mermaid_source = md_template.resolve_mermaid_source(md_opts.mermaid),
+    _plantuml_js_source = plantuml_template.resolve_js_source(puml_opts.js),
+    _plantuml_stdlib_source = plantuml_template.resolve_stdlib_source(puml_opts.js),
     _markdown_service = nil,
+    _plantuml_service = nil,
   }, self)
 end
 
@@ -166,6 +177,123 @@ function PreLiveServer:start_serve()
   register_get_and_head(md_template.JS_PATH, function(req, res) --- @async
     send_asset(req, res, "application/javascript; charset=utf-8", "no-cache", md_template.get_js())
   end)
+
+  register_get_and_head(plantuml_template.CSS_PATH, function(req, res) --- @async
+    send_asset(req, res, "text/css; charset=utf-8", "no-cache", plantuml_template.get_css())
+  end)
+
+  register_get_and_head(plantuml_template.JS_PATH, function(req, res) --- @async
+    send_asset(req, res, "application/javascript; charset=utf-8", "no-cache", plantuml_template.get_js())
+  end)
+
+  -- Serve local PlantUML standard library bundles if configured
+  local puml_stdlib = self._plantuml_stdlib_source
+  if self._plantuml_options.enabled and puml_stdlib.enabled and puml_stdlib.kind == "local" and puml_stdlib.dir then
+    local stdlib_root = util.normalize_dir(vim.uv.fs_realpath(puml_stdlib.dir) or puml_stdlib.dir)
+    register_get_and_head(plantuml_template.STDLIB_PREFIX, function(req, res) --- @async
+      local rel = req.path:sub(#plantuml_template.STDLIB_PREFIX + 1)
+      if rel == "" or rel:find("..", 1, true) or not vim.endswith(rel:lower(), ".js") then
+        res:write_header(http.status.NOT_FOUND)
+        return
+      end
+      local candidate = util.normalize_dir(vim.fs.joinpath(stdlib_root, rel))
+      if not util.relative_path(candidate, stdlib_root, false) then
+        res:write_header(http.status.FORBIDDEN)
+        return
+      end
+      local body, fstat, err = fs_util.open_and_read_async(candidate, {
+        root_dir = stdlib_root,
+        follow_symlinks = false,
+      })
+      if not body or not fstat then
+        res:write_header(err == "FORBIDDEN" and http.status.FORBIDDEN or http.status.NOT_FOUND)
+        return
+      end
+      local fsec = fstat.mtime and fstat.mtime.sec or 0
+      local fnsec = fstat.mtime and fstat.mtime.nsec or 0
+      local etag = string.format('"%x-%x-%x"', fstat.size, fsec, fnsec)
+      send_asset(req, res, "application/javascript; charset=utf-8", "no-cache", body, etag)
+    end)
+  end
+
+  -- Serve bundled (or custom local) @plantuml/core assets for offline rendering
+  local puml_js_src = self._plantuml_js_source
+  if
+    self._plantuml_options.enabled
+    and (self._plantuml_options.backend or "js") == "js"
+    and puml_js_src.kind ~= "https"
+  then
+    local custom_dir = puml_js_src.kind == "local" and puml_js_src.dir or nil
+    local custom_cache = {}
+    register_get_and_head(plantuml_template.VENDOR_PREFIX, function(req, res) --- @async
+      local filename = req.path:sub(#plantuml_template.VENDOR_PREFIX + 1)
+      if not plantuml_template.VENDOR_FILES[filename] then
+        res:write_header(http.status.NOT_FOUND)
+        return
+      end
+
+      if custom_dir then
+        local real_custom_dir = fs_util.realpath_async(custom_dir) or custom_dir
+        real_custom_dir = util.normalize_dir(real_custom_dir)
+        local target = util.normalize_dir(vim.fs.joinpath(real_custom_dir, filename))
+        local stat = fs_util.stat_async(target)
+        if not stat or stat.type ~= "file" then
+          res:write_header(http.status.NOT_FOUND)
+          return
+        end
+        local sec = stat.mtime and stat.mtime.sec or 0
+        local nsec = stat.mtime and stat.mtime.nsec or 0
+        local custom_etag = string.format('"%x-%x-%x"', stat.size, sec, nsec)
+        if fs_util.etag_matches(req.headers:get("If-None-Match"), custom_etag) then
+          res.headers:set("ETag", custom_etag)
+          res.headers:set("Cache-Control", "no-cache")
+          res:write_header(http.status.NOT_MODIFIED)
+          return
+        end
+        if req.method == "HEAD" then
+          res.headers:set("ETag", custom_etag)
+          res.headers:set("Cache-Control", "no-cache")
+          res.headers:set("Content-Type", "application/javascript; charset=utf-8")
+          res.headers:set("Content-Length", tostring(stat.size))
+          res:write_header(http.status.OK)
+          return
+        end
+        local entry = custom_cache[filename]
+        if not entry or entry.fp ~= custom_etag then
+          local body, fstat = fs_util.open_and_read_async(target, {
+            root_dir = real_custom_dir,
+            follow_symlinks = false,
+          })
+          if not body or not fstat then
+            res:write_header(http.status.NOT_FOUND)
+            return
+          end
+          local fsec = fstat.mtime and fstat.mtime.sec or 0
+          local fnsec = fstat.mtime and fstat.mtime.nsec or 0
+          custom_etag = string.format('"%x-%x-%x"', fstat.size, fsec, fnsec)
+          entry = { fp = custom_etag, body = body }
+          custom_cache[filename] = entry
+        end
+        send_asset(req, res, "application/javascript; charset=utf-8", "no-cache", entry.body, entry.fp)
+        return
+      end
+
+      local bundled_etag = string.format('"prelive-plantuml-%s-%s"', plantuml_template.BUNDLED_VERSION, filename)
+      if fs_util.etag_matches(req.headers:get("If-None-Match"), bundled_etag) then
+        res.headers:set("ETag", bundled_etag)
+        res.headers:set("Cache-Control", "public, max-age=86400")
+        res:write_header(http.status.NOT_MODIFIED)
+        return
+      end
+
+      local js_body = plantuml_template.get_vendor_asset(filename)
+      if not js_body then
+        res:write_header(http.status.NOT_FOUND)
+        return
+      end
+      send_asset(req, res, "application/javascript; charset=utf-8", "public, max-age=86400", js_body, bundled_etag)
+    end)
+  end
 
   -- Serve bundled (or custom local) mermaid.min.js for 100% offline diagram rendering
   local mermaid_src = self._mermaid_source
@@ -250,6 +378,22 @@ function PreLiveServer:start_serve()
       end,
     })
     self._markdown_service:attach_autocmds()
+  end
+
+  -- Initialize PlantumlService for live buffer sync & cached serving
+  if self._plantuml_options.enabled then
+    self._plantuml_service = PlantumlService:new({
+      plantuml = self._plantuml_options,
+      on_buffer_change = function(abs_path, is_saved)
+        self:_for_each_matching_dir(abs_path, function(_, entry)
+          if is_saved and entry.watcher then
+            entry.watcher:suppress(abs_path, 300)
+          end
+          self:notify_update(entry.dir)
+        end)
+      end,
+    })
+    self._plantuml_service:attach_autocmds()
   end
 
   local call_ok, success, err = pcall(self._instance.start_serve, self._instance)
@@ -339,14 +483,20 @@ function PreLiveServer:add_directory(dir, watch, dir_opts)
     })
     self._dirs[directory_id].watcher = watcher
     watcher:watch(function(changed_file, changed_files)
-      if self._markdown_service then
-        if type(changed_files) == "table" and #changed_files > 0 then
-          for i = 1, #changed_files do
-            self._markdown_service:invalidate(changed_files[i])
-          end
-        elseif changed_file then
-          self._markdown_service:invalidate(changed_file)
+      local function invalidate_path(p)
+        if self._markdown_service then
+          self._markdown_service:invalidate(p)
         end
+        if self._plantuml_service then
+          self._plantuml_service:invalidate(p)
+        end
+      end
+      if type(changed_files) == "table" and #changed_files > 0 then
+        for i = 1, #changed_files do
+          invalidate_path(changed_files[i])
+        end
+      elseif changed_file then
+        invalidate_path(changed_file)
       end
       self:notify_update(dir)
     end)
@@ -366,6 +516,24 @@ function PreLiveServer:add_directory(dir, watch, dir_opts)
         allow_remote_images = self._markdown_options.allow_remote_images,
         mermaid_enabled = self._mermaid_source.enabled,
         mermaid_src = self._mermaid_source.url,
+      }),
+    }, path)
+  end
+
+  -- 2.5 PlantUML preview middleware (upstream of static)
+  if self._plantuml_options.enabled and self._plantuml_service then
+    local provider = self._plantuml_service:create_provider(function(id)
+      return self._dirs[id] and self._dirs[id].generation or 0
+    end)
+    self._instance:use_plantuml(path, get_serve_dir, {
+      provider = provider,
+      directory_id = directory_id,
+      extensions = self._plantuml_options.extensions,
+      follow_symlinks = self._security_options.follow_symlinks,
+      csp = plantuml_template.build_csp_header({
+        backend = self._plantuml_options.backend,
+        js_origin = self._plantuml_js_source.csp_origin,
+        stdlib_origin = self._plantuml_stdlib_source.csp_origin,
       }),
     }, path)
   end
@@ -434,12 +602,15 @@ function PreLiveServer:set_root(key_dir, new_serve_dir, opts)
   return true
 end
 
---- Explicitly sync an open Neovim buffer into the Markdown service.
+--- Explicitly sync an open Neovim buffer into preview services.
 --- @param _dir string
 --- @param bufnr integer
 function PreLiveServer:attach_buffer(_dir, bufnr)
   if self._markdown_service then
     self._markdown_service:sync_buffer(bufnr, false, false)
+  end
+  if self._plantuml_service then
+    self._plantuml_service:sync_buffer(bufnr, false, false)
   end
 end
 
@@ -645,6 +816,10 @@ function PreLiveServer:close()
   if self._markdown_service then
     self._markdown_service:close()
     self._markdown_service = nil
+  end
+  if self._plantuml_service then
+    self._plantuml_service:close()
+    self._plantuml_service = nil
   end
 
   self._dirs = {}

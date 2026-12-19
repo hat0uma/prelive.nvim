@@ -1,0 +1,257 @@
+:root {
+  color-scheme: light dark;
+  --fg-default: #1f2328;
+  --fg-muted: #59636e;
+  --bg-default: #ffffff;
+  --bg-muted: #f6f8fa;
+  --bg-canvas: #ffffff;
+  --bg-neutral-muted: rgba(129, 139, 152, 0.14);
+  --border-default: #d1d9e0;
+  --accent-fg: #0969da;
+  --success-fg: #1a7f37;
+  --attention-fg: #9a6700;
+  --danger-fg: #d1242f;
+  --danger-bg: rgba(209, 36, 47, 0.1);
+  --status-bg: rgba(255, 255, 255, 0.92);
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans",
+    "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", Meiryo,
+    Helvetica, Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --fg-default: #e6edf3;
+    --fg-muted: #9198a1;
+    --bg-default: #0d1117;
+    --bg-muted: #161b22;
+    --bg-canvas: #0d1117;
+    --bg-neutral-muted: rgba(110, 118, 129, 0.28);
+    --border-default: #30363d;
+    --accent-fg: #4493f8;
+    --success-fg: #3fb950;
+    --attention-fg: #d29922;
+    --danger-fg: #f85149;
+    --danger-bg: rgba(248, 81, 73, 0.14);
+    --status-bg: rgba(22, 27, 34, 0.92);
+  }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --fg-default: #e6edf3;
+  --fg-muted: #9198a1;
+  --bg-default: #0d1117;
+  --bg-muted: #161b22;
+  --bg-canvas: #0d1117;
+  --bg-neutral-muted: rgba(110, 118, 129, 0.28);
+  --border-default: #30363d;
+  --accent-fg: #4493f8;
+  --success-fg: #3fb950;
+  --attention-fg: #d29922;
+  --danger-fg: #f85149;
+  --danger-bg: rgba(248, 81, 73, 0.14);
+  --status-bg: rgba(22, 27, 34, 0.92);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background-color: var(--bg-default);
+  color: var(--fg-default);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.5;
+  overflow: hidden;
+}
+
+body {
+  display: flex;
+  flex-direction: column;
+}
+
+.puml-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 14px;
+  background-color: var(--bg-muted);
+  border-bottom: 1px solid var(--border-default);
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.puml-title {
+  font-weight: 600;
+  font-size: 14px;
+  color: var(--fg-default);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.puml-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.puml-tools button {
+  appearance: none;
+  border: 1px solid var(--border-default);
+  background-color: var(--bg-default);
+  color: var(--fg-default);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  padding: 6px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.puml-tools button:hover:not(:disabled) {
+  background-color: var(--bg-neutral-muted);
+}
+
+.puml-tools button:focus-visible {
+  outline: 2px solid var(--accent-fg);
+  outline-offset: 1px;
+}
+
+.puml-tools button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.puml-tools button[aria-pressed="true"] {
+  border-color: var(--accent-fg);
+  color: var(--accent-fg);
+}
+
+.puml-sep {
+  width: 1px;
+  height: 18px;
+  background-color: var(--border-default);
+  margin: 0 2px;
+}
+
+.prelive-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-default);
+  background-color: var(--status-bg);
+  color: var(--fg-muted);
+  font-size: 12px;
+  font-weight: 500;
+  user-select: none;
+}
+
+.prelive-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background-color: var(--attention-fg);
+}
+
+.prelive-status[data-state="connected"] .prelive-status-dot {
+  background-color: var(--success-fg);
+}
+
+.prelive-status[data-state="disconnected"] .prelive-status-dot,
+.prelive-status[data-state="missing"] .prelive-status-dot {
+  background-color: var(--danger-fg);
+}
+
+.puml-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background-color: var(--bg-canvas);
+}
+
+.puml-error {
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--danger-fg);
+  background-color: var(--danger-bg);
+  color: var(--danger-fg);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 30vh;
+  overflow: auto;
+  flex-shrink: 0;
+}
+
+.puml-notice {
+  padding: 20px;
+  text-align: center;
+  color: var(--fg-muted);
+  font-size: 14px;
+  flex-shrink: 0;
+}
+
+.puml-viewport {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  cursor: grab;
+  outline: none;
+  padding: 24px;
+}
+
+.puml-viewport:active {
+  cursor: grabbing;
+}
+
+.puml-canvas {
+  margin: auto;
+  line-height: 0;
+}
+
+.puml-source-pane {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 16px 20px;
+  background-color: var(--bg-default);
+}
+
+.puml-source {
+  margin: 0;
+  padding: 16px;
+  border: 1px solid var(--border-default);
+  border-radius: 8px;
+  background-color: var(--bg-muted);
+  color: var(--fg-default);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.55;
+  white-space: pre;
+  overflow: auto;
+}
+
+[hidden] {
+  display: none !important;
+}

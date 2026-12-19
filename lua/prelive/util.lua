@@ -4,6 +4,7 @@ local M = {}
 M._is_windows = vim.uv.os_uname().sysname:find("Windows") ~= nil
 local IS_NVIM_0_11 = vim.fn.has("nvim-0.11") == 1
 M.DEFAULT_MARKDOWN_EXTENSIONS = { "md", "markdown", "mkd" }
+M.DEFAULT_PLANTUML_EXTENSIONS = { "pu", "puml", "plantuml", "iuml" }
 
 local HTML_ESCAPE_MAP = {
   ["&"] = "&amp;",
@@ -176,22 +177,34 @@ function M.safe_close(...)
   end
 end
 
---- Check whether `path` matches any configured Markdown extensions.
---- @param path string
---- @param extensions? string[]
---- @return boolean
-function M.is_markdown_file(path, extensions)
+local function has_matching_extension(path, extensions, default_extensions)
   local ext = M.get_extension(path)
   if ext == "" then
     return false
   end
-  local exts = extensions or M.DEFAULT_MARKDOWN_EXTENSIONS
+  local exts = extensions or default_extensions
   for i = 1, #exts do
     if ext == exts[i]:lower():gsub("^%.", "") then
       return true
     end
   end
   return false
+end
+
+--- Check whether `path` matches any configured Markdown extensions.
+--- @param path string
+--- @param extensions? string[]
+--- @return boolean
+function M.is_markdown_file(path, extensions)
+  return has_matching_extension(path, extensions, M.DEFAULT_MARKDOWN_EXTENSIONS)
+end
+
+--- Check whether `path` matches any configured PlantUML extensions.
+--- @param path string
+--- @param extensions? string[]
+--- @return boolean
+function M.is_plantuml_file(path, extensions)
+  return has_matching_extension(path, extensions, M.DEFAULT_PLANTUML_EXTENSIONS)
 end
 
 return M

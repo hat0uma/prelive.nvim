@@ -397,6 +397,16 @@ function HTTPServer:use_markdown(path, rootdir, opts, name)
   self:use(path, middleware.markdown(path, rootdir, opts), name)
 end
 
+--- Add a PlantUML preview middleware.
+--- @param path string
+--- @param rootdir string | fun(): string
+--- @param opts prelive.http.middleware.PlantumlOpts
+--- @param name? string
+function HTTPServer:use_plantuml(path, rootdir, opts, name)
+  path = not vim.endswith(path, "/") and (path .. "/") or path
+  self:use(path, middleware.plantuml(path, rootdir, opts), name)
+end
+
 --- Add security middleware (Host validation + default security headers).
 --- @param opts table
 --- @param name? string
