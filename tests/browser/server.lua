@@ -19,6 +19,8 @@ vim.wait(90000 + 1000 * duration, function()
     vim.cmd("doautocmd TextChanged")
   elseif requested("rename") then
     vim.api.nvim_buf_set_name(0, vim.fs.joinpath(dir, "site", "renamed.md"))
+  elseif requested("revert") then
+    vim.cmd("edit!")
   elseif requested("discard") then
     vim.cmd("bwipeout!")
   end

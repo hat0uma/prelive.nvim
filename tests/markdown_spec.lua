@@ -1,5 +1,48 @@
 local parser = require("prelive.markdown.parser")
 
+describe("Markdown buffer cache", function()
+  local service, buf
+  after_each(function()
+    service:close()
+    vim.api.nvim_buf_delete(buf, { force = true })
+  end)
+
+  it("keeps cached renders on re-entry and invalidates on edits, reloads and saves", function()
+    local notifications = 0
+    service = require("prelive.markdown"):new({
+      on_buffer_change = function()
+        notifications = notifications + 1
+      end,
+    })
+    buf = vim.api.nvim_create_buf(true, false)
+    vim.api.nvim_buf_set_name(buf, vim.fn.tempname() .. ".md")
+    service:attach_autocmds()
+    local key = "/static/1/\0" .. require("prelive.util").normalize_dir(vim.api.nvim_buf_get_name(buf))
+    local function fire(event)
+      vim.api.nvim_exec_autocmds(event, { buffer = buf, group = service._augroup })
+    end
+    service._cache[key] = {}
+    fire("BufEnter")
+    assert.is_not_nil(service._cache[key])
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "draft" })
+    fire("BufEnter")
+    assert.is_nil(service._cache[key])
+    service._cache[key] = {}
+    fire("BufEnter")
+    assert.is_not_nil(service._cache[key])
+    vim.bo[buf].modified = false
+    fire("BufReadPost")
+    fire("BufEnter")
+    assert.is_nil(service._cache[key])
+    assert.is_nil(service._buf_paths[buf])
+    assert.are_equal(1, notifications)
+    service._cache[key] = {}
+    fire("BufWritePost")
+    assert.is_nil(service._cache[key])
+    assert.are_equal(2, notifications)
+  end)
+end)
+
 describe("markdown parser", function()
   it("renders HTML headings at all six levels with shared Markdown anchors", function()
     for level = 1, 6 do

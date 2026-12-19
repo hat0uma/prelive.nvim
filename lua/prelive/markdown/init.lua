@@ -142,9 +142,13 @@ function MarkdownService:sync_buffer(bufnr, notify, is_saved)
 
   local is_modified = vim.bo[bufnr].modified
   if is_modified then
+    local tick = vim.api.nvim_buf_get_changedtick(bufnr)
+    local previous = self._buffers[abs_path]
+    if not notify and previous and previous.bufnr == bufnr and previous.tick == tick then
+      return
+    end
     local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
     local content = table.concat(lines, "\n")
-    local tick = vim.api.nvim_buf_get_changedtick(bufnr)
     self._buffers[abs_path] = {
       bufnr = bufnr,
       tick = tick,
@@ -153,11 +157,15 @@ function MarkdownService:sync_buffer(bufnr, notify, is_saved)
       hash = parser.hash(content),
     }
     self._buf_paths[bufnr] = abs_path
+    self:invalidate(abs_path)
   else
     -- Clean buffer: drop in-memory snapshot so disk remains authoritative (picks up external edits)
-    self:_clear_buffer_entry(bufnr)
+    if self._buf_paths[bufnr] then
+      self:_clear_buffer_entry(bufnr, not notify)
+    elseif is_saved then
+      self:invalidate(abs_path)
+    end
   end
-  self:invalidate(abs_path)
 
   if notify and self._on_buffer_change then
     self._on_buffer_change(abs_path, is_saved == true)
@@ -206,12 +214,13 @@ function MarkdownService:attach_autocmds()
   local exts = self._opts.extensions or util.DEFAULT_MARKDOWN_EXTENSIONS
   for i = 1, #exts do
     local clean = exts[i]:gsub("^%.", "")
-    for _, variant in ipairs({ clean:lower(), clean:upper() }) do
-      local pat = "*." .. variant
-      if not seen_pat[pat] then
-        seen_pat[pat] = true
-        patterns[#patterns + 1] = pat
-      end
+    -- One pattern per extension avoids duplicate callbacks on case-insensitive hosts.
+    local pat = "*." .. clean:lower():gsub("%a", function(ch)
+      return "[" .. ch .. ch:upper() .. "]"
+    end)
+    if not seen_pat[pat] then
+      seen_pat[pat] = true
+      patterns[#patterns + 1] = pat
     end
   end
 
@@ -223,11 +232,15 @@ function MarkdownService:attach_autocmds()
     end,
   })
 
-  vim.api.nvim_create_autocmd({ "BufEnter", "BufWritePost" }, {
+  vim.api.nvim_create_autocmd({ "BufEnter", "BufReadPost", "BufWritePost" }, {
     group = self._augroup,
     pattern = patterns,
     callback = function(ev)
       local is_saved = ev.event == "BufWritePost"
+      -- BufUnload normally drops the snapshot before :edit! reads the file.
+      if ev.event == "BufReadPost" and not self._buf_paths[ev.buf] then
+        return
+      end
       if is_saved then
         local t = self._debounce_timers[ev.buf]
         if t and not t:is_closing() then

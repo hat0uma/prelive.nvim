@@ -115,6 +115,10 @@ try {
   await both("Test");
   request("edit");
   await both("Unsaved");
+  request("revert");
+  await both("Test");
+  request("edit");
+  await both("Unsaved");
   request("discard");
   await both("Test");
   request("edit");
