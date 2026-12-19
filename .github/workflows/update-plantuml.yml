@@ -1,0 +1,73 @@
+---
+name: Update bundled PlantUML
+
+on:
+  schedule:
+    # Weekly on Mondays at 03:00 UTC
+    - cron: "0 3 * * 1"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Specific @plantuml/core version (blank for latest)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: update-plantuml-vendor
+  cancel-in-progress: false
+
+jobs:
+  update:
+    name: Update bundled @plantuml/core
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check and download @plantuml/core
+        id: update
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [ -n "$INPUT_VERSION" ]; then
+            node scripts/update_plantuml_vendor.mjs "$INPUT_VERSION"
+          else
+            node scripts/update_plantuml_vendor.mjs
+          fi
+          if git diff --quiet; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            VER=$(sed -n 's/^M\.BUNDLED_VERSION = "\([^"]*\)"/\1/p' lua/prelive/plantuml/template.lua)
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "version=$VER" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Verify client JS and SRI integrity tests
+        if: steps.update.outputs.changed == 'true'
+        run: node tests/plantuml_client_test.mjs
+
+      - name: Create or update pull request
+        if: steps.update.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NEW_VERSION: ${{ steps.update.outputs.version }}
+        run: |
+          BRANCH="chore/update-plantuml-core"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$BRANCH"
+          git add assets/plantuml/vendor lua/prelive/plantuml/template.lua
+          git commit -m "chore(plantuml): update bundled @plantuml/core to ${NEW_VERSION}"
+          git push --force-with-lease origin "$BRANCH"
+
+          EXISTING=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty')
+          TITLE="chore(plantuml): bump bundled @plantuml/core to ${NEW_VERSION}"
+          BODY="Automated weekly update of bundled \`@plantuml/core\` (MIT) to \`${NEW_VERSION}\`, including refreshed SHA-256 provenance and SRI hashes."
+          if [ -n "$EXISTING" ]; then
+            gh pr edit "$EXISTING" --title "$TITLE" --body "$BODY"
+          else
+            gh pr create --base main --head "$BRANCH" --title "$TITLE" --body "$BODY"
+          fi

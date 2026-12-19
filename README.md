@@ -16,6 +16,9 @@
   - Use Source to inspect a diagram and Copy to copy its Mermaid text. Click a Mermaid diagram or press Enter to open it at full size. Use the wheel or buttons to zoom, drag to pan, Fit to see the entire diagram, and Esc to close. Save the diagram as SVG or PNG from the viewer.
   - Browser UI theme toggle (**Auto / Light / Dark**, persisted in `localStorage`) and hover **Copy** button on code blocks.
   - Automatic `README.md` rendering when `index.html` is absent, plus `?raw=1` and `?fragment=1` endpoints.
+- **Built-in offline PlantUML preview (`.pu` / `.puml` / `.plantuml` / `.iuml`)**:
+  - Powered by bundled offline `@plantuml/core` (TeaVM + Viz.js, MIT) with zero external dependencies (no Java or PlantUML server required), while supporting switching to custom local/HTTPS `@plantuml/core` assets (`plantuml.js.src`) and extensible `backend` configuration.
+  - Live unsaved buffer sync (`TextChanged`/`TextChangedI`), local `!include` resolution within the served root, interactive pan/zoom/Fit canvas, SVG/PNG export, Auto/Light/Dark theme sync, Source/Copy controls, and error banners that preserve the last valid diagram while editing.
 - **Asynchronous & non-blocking**: Implemented in Lua using `vim.uv`, keeping Neovim's UI responsive.
 - **Security hardened by default**: Loopback-only binding, DNS rebinding `Host` validation, strict CSP and security headers, symlink/path-traversal protection, and XSS-safe Markdown escaping.
 - **Plugin-friendly Lua API**: Easy integration with other Neovim plugins and workflows.
@@ -165,6 +168,52 @@ require('prelive').setup {
     },
   },
 
+  plantuml = {
+    --- Enable built-in PlantUML preview rendering.
+    --- @type boolean
+    enabled = true,
+
+    --- File extensions treated as PlantUML (case-insensitive).
+    --- @type string[]
+    extensions = { "pu", "puml", "plantuml", "iuml" },
+
+    --- Sync unsaved Neovim buffer edits to the preview in real time.
+    --- @type boolean
+    live_buffer_sync = true,
+
+    --- Debounce interval (ms) for live buffer sync updates.
+    --- @type integer
+    live_sync_debounce = 150,
+
+    --- Initial preview color theme: "auto" (prefers-color-scheme), "light", or "dark".
+    --- @type "auto" | "light" | "dark"
+    theme = "auto",
+
+    --- Maximum SVG dimension in pixels for browser rendering (0 disables the check).
+    --- @type integer
+    max_svg_size = 8192,
+
+    --- Rendering backend: "js" (default, browser @plantuml/core), "cli", or "server".
+    --- @type "js" | "cli" | "server"
+    backend = "js",
+
+    js = {
+      --- Optional HTTPS base URL or local directory path containing `@plantuml/core` assets.
+      --- UNC paths are unsupported. When nil (default), serves bundled offline `@plantuml/core` (MIT).
+      --- @type string?
+      src = nil,
+
+      --- Optional HTTPS base URL or local directory path for PlantUML standard library bundles.
+      --- When nil (default), external stdlib fetches are disabled.
+      --- @type string?
+      stdlib_base = nil,
+
+      --- Resolve local `!include` files inside the served directory.
+      --- @type boolean
+      allow_local_include = true,
+    },
+  },
+
   security = {
     --- Allow binding to non-loopback hosts (e.g. "0.0.0.0").
     --- @type boolean
@@ -223,7 +272,7 @@ require('prelive').setup {
 
 ### Commands
 
-- `:PreLiveGo [dir] [file]`: Start the server and open the specified directory or file (`.html`, `.md`, `.markdown`, etc.) via `vim.ui.open()`. With 0 arguments, previews the current buffer (serving cwd if inside cwd, or the file's parent directory). With 1 file argument, automatically serves its parent directory and opens the file.
+- `:PreLiveGo [dir] [file]`: Start the server and open the specified directory or file (`.html`, `.md`, `.markdown`, `.pu`, `.puml`, etc.) via `vim.ui.open()`. With 0 arguments, previews the current buffer (serving cwd if inside cwd, or the file's parent directory). With 1 file argument, automatically serves its parent directory and opens the file.
 - `:PreLiveReload [dir]`: Force reload a served directory (defaults to cwd).
 - `:PreLiveStatus`: Show the status of the served directories and open one via `vim.ui.open()`.
 - `:PreLiveClose`: Select a directory to stop serving.

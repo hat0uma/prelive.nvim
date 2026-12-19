@@ -79,8 +79,10 @@ jobs:
         run: |
           nvim --headless --noplugin -u tests/minimal.vim -c "PlenaryBustedDirectory tests/ {minimal_init = 'tests/minimal.vim'}"
 
-      - name: Test Markdown client updates and Mermaid rendering
-        run: node tests/client_js_test.mjs
+      - name: Test Markdown and PlantUML client updates
+        run: |
+          node tests/client_js_test.mjs
+          node tests/plantuml_client_test.mjs
 
       - name: Test the live preview in Chrome, Firefox and WebKit
         timeout-minutes: 10
@@ -90,3 +92,6 @@ jobs:
           node tests/browser/preview.mjs
           node tests/browser/preview.mjs firefox
           node tests/browser/preview.mjs webkit
+          node tests/browser/plantuml.mjs
+          node tests/browser/plantuml.mjs firefox
+          node tests/browser/plantuml.mjs webkit

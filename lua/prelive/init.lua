@@ -42,6 +42,9 @@ local function is_direct_preview_file(file, opts)
   if opts.markdown.enabled and util.is_markdown_file(file, opts.markdown.extensions) then
     return true
   end
+  if opts.plantuml and opts.plantuml.enabled and util.is_plantuml_file(file, opts.plantuml.extensions) then
+    return true
+  end
   return false
 end
 
