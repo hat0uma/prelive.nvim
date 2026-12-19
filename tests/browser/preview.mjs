@@ -75,8 +75,9 @@ try {
   await viewer.waitFor({ state: "hidden" });
   await diagram.press("Enter");
   await viewer.waitFor();
-  write("graph LR\n A[");
+  write("\ngraph LR\n A[");
   await page.locator(".prelive-mermaid-error").waitFor();
+  assert.match(await page.locator(".prelive-mermaid-error").innerText(), /Markdown line 6\b/);
   await viewer.waitFor({ state: "hidden" });
   write("sequenceDiagram\n Alice->>Bob: Hello");
   await diagram.locator("svg").waitFor();

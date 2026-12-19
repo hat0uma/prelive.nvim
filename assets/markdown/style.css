@@ -402,6 +402,8 @@ body { margin: 0; padding: 0; min-height: 100vh; }
   display: none;
 }
 .markdown-body .prelive-mermaid-error {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   margin-bottom: 8px;
   padding: 6px 10px;
   border-radius: 6px;

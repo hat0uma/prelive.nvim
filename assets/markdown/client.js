@@ -364,7 +364,17 @@
           clearMermaidOutput(wrap);
           const errBox = document.createElement("div");
           errBox.className = "prelive-mermaid-error";
-          errBox.textContent = `Mermaid syntax error: ${err && err.message ? err.message : String(err)}`;
+          const message = err?.message || String(err);
+          const line = Number(message.match(/\bline\s+(\d+)/i)?.[1]);
+          const fence = Number(wrap.dataset.sourceLine);
+          let location = "";
+          if (line > 0 && fence > 0) {
+            // Mermaid trims input and can report the line after EOF for incomplete syntax.
+            const leading = pre.textContent.match(/^\s*/)[0].split("\n").length - 1;
+            const offset = Math.min(line, source.split("\n").length);
+            location = ` near Markdown line ${fence + leading + offset}`;
+          }
+          errBox.textContent = `Mermaid syntax error${location}: ${message}`;
           wrap.insertBefore(errBox, pre);
         }
       }

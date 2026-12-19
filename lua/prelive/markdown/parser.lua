@@ -1130,6 +1130,10 @@ local function parse_blocks(lines, line_offset, opts, state, depth)
         if lang == "mermaid" and opts.mermaid then
           local raw_code = cn > 0 and t_concat(code_lines, "\n") or ""
           emit('<div class="prelive-mermaid"' .. line_attr(src_line, opts) .. '><pre class="mermaid">')
+          -- HTML parsers discard one newline immediately following a pre start tag.
+          if s_sub(raw_code, 1, 1) == "\n" then
+            emit("\n")
+          end
           emit(escape_html(raw_code))
           emit("</pre></div>\n")
         else
