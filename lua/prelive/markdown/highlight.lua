@@ -92,7 +92,8 @@ function M.resolve_lang(lang)
   local lower = lang:lower()
   if vim.treesitter and vim.treesitter.language and vim.treesitter.language.get_lang then
     local ok, resolved = pcall(vim.treesitter.language.get_lang, lower)
-    if ok and type(resolved) == "string" and resolved ~= "" then
+    -- Neovim can return the unchanged filetype for an unknown alias.
+    if ok and type(resolved) == "string" and resolved ~= "" and resolved ~= lower then
       return resolved
     end
   end

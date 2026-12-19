@@ -15,7 +15,7 @@ local t_concat = table.concat
 local has_bit, bit = pcall(require, "bit")
 
 --- @class prelive.markdown.Options
---- @field allow_html? boolean Allow raw HTML passthrough (default: false; escaped for XSS safety).
+--- @field allow_html? boolean | "safe" Filter by default, escape with false or pass through with true.
 --- @field source_line? boolean Emit `data-source-line` attributes on block elements (default: true).
 --- @field heading_ids? boolean Emit unique slug `id` attributes on headings (default: true).
 --- @field allow_data_images? boolean Allow `data:image/(png|jpeg|jpg|gif|webp|avif);base64,...` in `<img>` (default: false).
@@ -23,7 +23,7 @@ local has_bit, bit = pcall(require, "bit")
 --- @field highlight_code? fun(code: string, lang: string): string? Optional syntax highlighter returning safe HTML.
 
 M.DEFAULT_OPTIONS = {
-  allow_html = false,
+  allow_html = "safe",
   source_line = true,
   heading_ids = true,
   allow_data_images = false,
@@ -102,7 +102,7 @@ local function normalize_options(opts)
     return d
   end
   return {
-    allow_html = opts.allow_html == true,
+    allow_html = opts.allow_html == nil and d.allow_html or opts.allow_html,
     source_line = opts.source_line ~= false,
     heading_ids = opts.heading_ids ~= false,
     allow_data_images = opts.allow_data_images == true,
@@ -526,7 +526,118 @@ local function find_closing_delim(str, start_pos, delim, check_word_boundary, me
   return nil
 end
 
-local function render_inline(text, opts, depth)
+local BLOCK_TAGS = {}
+local HTML_TAGS = {}
+for name in ("details summary div p hr table thead tbody tfoot tr th td caption h1 h2 h3 h4 h5 h6"):gmatch("%w+") do
+  BLOCK_TAGS[name] = true
+  HTML_TAGS[name] = true
+end
+for name in ("a img br kbd sub sup mark b strong i em u s del ins code span small samp var"):gmatch("%w+") do
+  HTML_TAGS[name] = true
+end
+
+local function html_attribute(tag, key, value, opts)
+  if key == "open" and tag == "details" then
+    return " open"
+  end
+  if not value then
+    return ""
+  end
+  local safe
+  if (tag == "a" and key == "href") or (tag == "img" and key == "src") then
+    safe = M.sanitize_url((s_gsub(value, "&amp;", "&")), tag == "img", opts)
+  elseif key == "title" or (tag == "img" and key == "alt") then
+    safe = escape_html(value)
+  elseif key == "align" and (value == "left" or value == "center" or value == "right") then
+    safe = value
+  elseif
+    (tag == "img" and (key == "width" or key == "height"))
+    or ((tag == "td" or tag == "th") and (key == "colspan" or key == "rowspan"))
+  then
+    safe = s_match(value, "^%d+%%?$")
+  end
+  return safe and (" " .. key .. '="' .. safe .. '"') or ""
+end
+
+-- Rebuild allowed tags from tokens so quoted '>' and attribute values stay inside their attributes.
+local function read_html(text, start, opts, source)
+  if s_sub(text, start, start + 3) == "<!--" then
+    local close = s_find(text, "-->", start + 4, true)
+    if close then
+      return opts.allow_html == true and s_sub(text, start, close + 2) or "", close + 3
+    end
+    return
+  end
+  local closing, name, pos = s_match(text, "^<(/?)(%a[%w%-]*)()", start)
+  if not name then
+    return
+  end
+  name = s_lower(name)
+  local raw = opts.allow_html == true
+  if not raw and not HTML_TAGS[name] then
+    return
+  end
+  local parts = { "<", closing, name }
+  if source and closing == "" and BLOCK_TAGS[name] then
+    parts[#parts + 1] = line_attr(source, opts)
+  end
+  while pos <= #text do
+    local next_pos = s_match(text, "^%s*()", pos)
+    local finish = s_match(text, "^/?>()", next_pos)
+    if finish then
+      if raw then
+        return s_sub(text, start, finish - 1), finish
+      end
+      if closing == "/" and (name == "br" or name == "img" or name == "hr") then
+        return
+      end
+      return t_concat(parts) .. ">", finish
+    end
+    if closing ~= "" or next_pos == pos then
+      return
+    end
+    local key, after = s_match(text, "^([%a_:][%w_.:%-]*)()", next_pos)
+    if not key then
+      return
+    end
+    key = s_lower(key)
+    if not raw and s_sub(key, 1, 2) == "on" then
+      return
+    end
+    pos = after
+    local value_start = s_match(text, "^%s*=%s*()", pos)
+    local value
+    if value_start then
+      local quote = s_sub(text, value_start, value_start)
+      if quote == '"' or quote == "'" then
+        local stop = s_find(text, quote, value_start + 1, true)
+        if not stop then
+          return
+        end
+        value = s_sub(text, value_start + 1, stop - 1)
+        pos = stop + 1
+      else
+        value, pos = s_match(text, "^([^%s\"'=<>`]+)()", value_start)
+        if not value then
+          return
+        end
+      end
+    end
+    if not raw then
+      parts[#parts + 1] = html_attribute(name, key, value, opts)
+    end
+  end
+end
+
+local function html_block(line, opts)
+  if not opts.allow_html then
+    return false
+  end
+  local name = s_match(line, "^ ? ? ?</?(%w+)%f[^%w%-]")
+  return (name and BLOCK_TAGS[s_lower(name)]) or s_match(line, "^ ? ? ?<!%-%-")
+end
+
+local function render_inline(text, opts, depth, source)
   depth = depth or 0
   if text == "" then
     return ""
@@ -733,27 +844,18 @@ local function render_inline(text, opts, depth)
         i = run_end + 1
       end
     elseif b == 60 then
-      if opts.allow_html then
-        local gt = s_find(text, ">", i + 1, true)
-        if gt and s_match(s_sub(text, i, gt), "^</?[A-Za-z][A-Za-z0-9%-]*[^>]*>$") then
-          emit(s_sub(text, i, gt))
-          i = gt + 1
-        elseif gt and s_sub(text, i, i + 3) == "<!--" then
-          local comment_end = s_find(text, "-->", i + 4, true)
-          if comment_end then
-            emit(s_sub(text, i, comment_end + 2))
-            i = comment_end + 3
-          else
-            emit("&lt;")
-            i = i + 1
-          end
-        else
-          emit("&lt;")
-          i = i + 1
-        end
+      local url = s_match(text, "^<([%a][%w+%.%-]*:[^%s<>]+)>", i)
+      local href = url and M.sanitize_url(url, false, opts)
+      if href then
+        emit('<a href="' .. href .. '">' .. escape_html(url) .. "</a>")
+        i = i + #url + 2
       else
-        emit("&lt;")
-        i = i + 1
+        local tag, after
+        if opts.allow_html then
+          tag, after = read_html(text, i, opts, source)
+        end
+        emit(tag or "&lt;")
+        i = after or i + 1
       end
     elseif b == 62 then
       emit("&gt;")
@@ -951,12 +1053,14 @@ local function match_list_item(line)
   return nil
 end
 
-local function is_block_start(lines, idx)
+local ALERTS = { note = "Note", tip = "Tip", important = "Important", warning = "Warning", caution = "Caution" }
+
+local function is_block_start(lines, idx, opts)
   local line = lines[idx]
   if is_blank(line) then
     return true
   end
-  if match_fence_open(line) then
+  if html_block(line, opts) or match_fence_open(line) then
     return true
   end
   if match_heading(line) then
@@ -975,6 +1079,12 @@ local function is_block_start(lines, idx)
     return true
   end
   return false
+end
+
+local function register_heading(level, text, src_line, opts, state)
+  local slug = opts.heading_ids and make_unique_slug(text, state.slug_counts) or ""
+  state.headings[#state.headings + 1] = { level = level, text = text, id = slug, line = src_line }
+  return opts.heading_ids and (' id="' .. escape_html(slug) .. '"') or ""
 end
 
 local function parse_blocks(lines, line_offset, opts, state, depth)
@@ -1043,18 +1153,7 @@ local function parse_blocks(lines, line_offset, opts, state, depth)
     -- 3. ATX Heading
     elseif match_heading(line) then
       local level, text = match_heading(line)
-      local id_attr = ""
-      local slug = ""
-      if opts.heading_ids then
-        slug = make_unique_slug(text, state.slug_counts)
-        id_attr = ' id="' .. escape_html(slug) .. '"'
-      end
-      state.headings[#state.headings + 1] = {
-        level = level,
-        text = text,
-        id = slug,
-        line = src_line,
-      }
+      local id_attr = register_heading(level, text, src_line, opts, state)
       emit("<h" .. level .. id_attr .. line_attr(src_line, opts) .. ">")
       emit(render_inline(text, opts, 0))
       emit("</h" .. level .. ">\n")
@@ -1079,13 +1178,22 @@ local function parse_blocks(lines, line_offset, opts, state, depth)
           break
         end
       end
-      emit("<blockquote" .. line_attr(src_line, opts) .. ">\n")
+      local marker = depth == 0 and s_match(bq_lines[1], "^%s*%[!(%a+)%]%s*$")
+      local kind = marker and s_lower(marker)
+      local title = ALERTS[kind]
+      if title then
+        bq_lines[1] = "" -- Preserve source lines inside alerts.
+        emit('<div class="markdown-alert markdown-alert-' .. kind .. '"' .. line_attr(src_line, opts) .. ">\n")
+        emit('<p class="markdown-alert-title">' .. title .. "</p>\n")
+      else
+        emit("<blockquote" .. line_attr(src_line, opts) .. ">\n")
+      end
       if depth < opts.max_nesting_depth then
         emit(parse_blocks(bq_lines, src_line - 1, opts, state, depth + 1))
       else
         emit("<p>" .. escape_html(t_concat(bq_lines, "\n")) .. "</p>\n")
       end
-      emit("</blockquote>\n")
+      emit(title and "</div>\n" or "</blockquote>\n")
 
     -- 6. GFM Table
     elseif i < total and s_find(line, "|", 1, true) and parse_table_separator(lines[i + 1]) then
@@ -1167,7 +1275,7 @@ local function parse_blocks(lines, line_offset, opts, state, depth)
               in_n = in_n + 1
               item_lines[in_n] = s_sub(nl, strip + 1)
               i = i + 1
-            elseif match_list_item(nl) or is_block_start(lines, i) then
+            elseif match_list_item(nl) or is_block_start(lines, i, opts) then
               break
             else
               in_n = in_n + 1
@@ -1204,7 +1312,7 @@ local function parse_blocks(lines, line_offset, opts, state, depth)
             emit(render_inline(item_lines[1], opts, 0))
           elseif depth < opts.max_nesting_depth then
             -- If second line starts a sub-list or block, render first line inline then recurse
-            if is_block_start(item_lines, 2) then
+            if is_block_start(item_lines, 2, opts) then
               emit(render_inline(item_lines[1], opts, 0) .. "\n")
               local sub_lines = {}
               for k = 2, in_n do
@@ -1223,12 +1331,54 @@ local function parse_blocks(lines, line_offset, opts, state, depth)
 
       emit("</" .. list_tag .. ">\n")
 
+    -- Keep block tags outside paragraphs, parsing Markdown between them normally.
+    elseif html_block(line, opts) then
+      local opening = s_lower(s_match(line, "^ ? ? ?<(%w+)") or "")
+      local level = tonumber(s_match(opening, "^h([1-6])$"))
+      if level or opening == "p" or opening == "summary" or opening == "td" or opening == "th" then
+        -- Keep multiline inline content (e.g. centered badges) in its HTML container.
+        local first = i
+        local close = "</" .. opening .. "%s*>"
+        while i < total and not s_find(s_lower(lines[i]), close) and not is_block_start(lines, i + 1, opts) do
+          i = i + 1
+        end
+        if
+          level
+          and not s_find(s_lower(lines[i]), close)
+          and i < total
+          and s_match(s_lower(lines[i + 1]), "^%s*" .. close)
+        then
+          i = i + 1
+        end
+        line = t_concat(lines, "\n", first, i)
+      elseif s_match(line, "^ ? ? ?<!%-%-") then
+        local first = i
+        while i < total and not s_find(lines[i], "-->", 1, true) do
+          i = i + 1
+        end
+        line = t_concat(lines, "\n", first, i)
+        if not s_find(lines[i], "-->", 1, true) then
+          line = line .. "-->"
+        end
+      end
+      local rendered = render_inline(line, opts, 0, src_line)
+      if level and opts.allow_html ~= true then
+        local content = s_match(rendered, "^%s*<" .. opening .. "[^>]*>(.-)</" .. opening .. ">%s*$")
+        if content then
+          local text = s_match(s_gsub(content, "<[^>]*>", ""), "^%s*(.-)%s*$")
+          local id = register_heading(level, text, src_line, opts, state)
+          rendered = s_gsub(rendered, "^%s*<" .. opening, "<" .. opening .. id, 1)
+        end
+      end
+      emit(rendered .. "\n")
+      i = i + 1
+
     -- 8. Paragraph
     else
       local para_lines = { line }
       local pn = 1
       i = i + 1
-      while i <= total and not is_block_start(lines, i) do
+      while i <= total and not is_block_start(lines, i, opts) do
         pn = pn + 1
         para_lines[pn] = lines[i]
         i = i + 1

@@ -107,7 +107,7 @@ function MarkdownService:new(opts)
       live_buffer_sync = true,
       live_sync_debounce = DEFAULT_DEBOUNCE_MS,
       theme = "auto",
-      allow_raw_html = false,
+      allow_raw_html = "safe",
       allow_remote_images = true,
       sync_scroll = true,
       highlight = true,
@@ -343,7 +343,7 @@ function MarkdownService:create_provider(get_generation)
     if not cached or cached.fingerprint ~= fingerprint then
       self:_evict_if_needed()
       local rendered = parser.render(raw, {
-        allow_html = self._opts.allow_raw_html == true,
+        allow_html = self._opts.allow_raw_html,
         source_line = true,
         heading_ids = true,
         highlight_code = self._opts.highlight ~= false and highlight.highlight_async or nil,

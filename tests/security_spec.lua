@@ -349,11 +349,26 @@ describe("security regressions", function()
     it("should escape HTML special characters in directory listing", function()
       local subdir = vim.fs.joinpath(root_dir, "list")
       vim.fn.mkdir(subdir, "p")
-      vim.fn.writefile({ "x" }, vim.fs.joinpath(subdir, '"><img src=x onerror=alert(1)>.txt'))
+      local filename = '"><img src=x onerror=alert(1)>.txt'
       local sock = create_dummy_socket()
       local res = HTTPResponse:new(sock)
-      mw(make_req("GET", "/static/1/list/"), res, function() end)
+      local req = make_req("GET", "/static/1/list/")
+      local original_dir = vim.fs.dir
+      if vim.fn.has("win32") == 1 then
+        -- Windows disallows these characters on disk. Supply the same directory entry.
+        vim.fs.dir = function()
+          return coroutine.wrap(function()
+            coroutine.yield(filename, "file")
+          end)
+        end
+      else
+        vim.fn.writefile({ "x" }, vim.fs.joinpath(subdir, filename))
+      end
+      local ok, err = pcall(mw, req, res, function() end)
+      vim.fs.dir = original_dir
+      assert.is_true(ok, tostring(err))
       assert.are_equal(status.OK, res:get_status())
+      assert.is_truthy(sock.data:find("&lt;img src=x onerror=alert(1)&gt;", 1, true))
       assert.is_nil(sock.data:find("<img src=x onerror=alert(1)>", 1, true))
     end)
 

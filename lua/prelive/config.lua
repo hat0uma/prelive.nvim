@@ -88,9 +88,10 @@ M.defaults = {
     --- @type "auto" | "light" | "dark"
     theme = "auto",
 
-    --- Allow raw HTML tags inside Markdown (false by default to prevent XSS).
-    --- @type boolean
-    allow_raw_html = false,
+    --- "safe" renders common tags and filters attributes. false escapes all HTML.
+    --- Use true only for trusted Markdown to pass raw HTML through.
+    --- @type boolean | "safe"
+    allow_raw_html = "safe",
 
     --- Allow remote https: images in Markdown preview CSP.
     --- @type boolean
@@ -170,6 +171,9 @@ local function validate_config(cfg)
   util.validate("markdown.theme", cfg.markdown.theme, function(v)
     return v == "auto" or v == "light" or v == "dark"
   end, false, '"auto" | "light" | "dark"')
+  util.validate("markdown.allow_raw_html", cfg.markdown.allow_raw_html, function(v)
+    return type(v) == "boolean" or v == "safe"
+  end, false, 'boolean | "safe"')
   util.validate("markdown.extensions", cfg.markdown.extensions, "table", false)
 
   if not cfg.security.allow_remote and not LOOPBACK_HOSTS[cfg.server.host:lower()] then

@@ -111,7 +111,7 @@ function PreLiveServer:new(host, port, opts)
       live_buffer_sync = true,
       live_sync_debounce = 80,
       theme = "auto",
-      allow_raw_html = false,
+      allow_raw_html = "safe",
       allow_remote_images = true,
       sync_scroll = true,
       highlight = true,
