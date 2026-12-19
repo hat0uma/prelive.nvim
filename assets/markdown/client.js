@@ -114,11 +114,87 @@
     return mermaidLoadPromise;
   }
 
+  let diagramViewer = null;
+
+  function openDiagram(box) {
+    const original = box.querySelector("svg");
+    if (!original || diagramViewer?.dialog.open) return;
+    const dialog = document.createElement("dialog");
+    dialog.className = "prelive-viewer";
+    dialog.setAttribute("aria-label", "Mermaid diagram");
+    dialog.innerHTML = `
+      <div class="prelive-viewer-tools">
+        <button type="button" aria-label="Zoom out">−</button>
+        <button type="button" aria-label="Reset zoom">100%</button>
+        <button type="button" aria-label="Zoom in">+</button>
+        <button type="button" aria-label="Fit diagram">Fit</button>
+        <button type="button" aria-label="Close diagram" autofocus>Close</button>
+      </div>
+      <div class="prelive-viewport" tabindex="0"><div></div></div>`;
+    const viewport = dialog.querySelector(".prelive-viewport");
+    const [minus, reset, plus, fit, close] = dialog.querySelectorAll("button");
+    // Isolate Mermaid's style rules and marker IDs from the inline diagram.
+    const svg = original.cloneNode(true);
+    viewport.firstElementChild.attachShadow({ mode: "open" }).append(svg);
+    svg.style.maxWidth = "none";
+    svg.style.display = "block";
+    const width = original.viewBox.baseVal.width || original.getBoundingClientRect().width;
+    const height = original.viewBox.baseVal.height || original.getBoundingClientRect().height;
+    let scale = 1;
+    function zoom(next, x = viewport.clientWidth / 2, y = viewport.clientHeight / 2) {
+      const ratio = Math.min(8, Math.max(0.01, next));
+      const left = (viewport.scrollLeft + x - Math.max(0, (viewport.clientWidth - width * scale) / 2)) / scale;
+      const top = (viewport.scrollTop + y - Math.max(0, (viewport.clientHeight - height * scale) / 2)) / scale;
+      scale = ratio;
+      svg.style.width = width * scale + "px";
+      svg.style.height = height * scale + "px";
+      viewport.scrollLeft = left * scale - x;
+      viewport.scrollTop = top * scale - y;
+      reset.textContent = Math.round(scale * 100) + "%";
+    }
+    minus.onclick = () => zoom(scale / 1.25);
+    plus.onclick = () => zoom(scale * 1.25);
+    reset.onclick = () => zoom(1);
+    fit.onclick = () => zoom(Math.min(viewport.clientWidth / width, viewport.clientHeight / height, 1));
+    close.onclick = () => dialog.close();
+    viewport.addEventListener("wheel", (event) => {
+      if (event.ctrlKey || !event.deltaY) return;
+      event.preventDefault();
+      const rect = viewport.getBoundingClientRect();
+      zoom(scale * (event.deltaY < 0 ? 1.15 : 1 / 1.15), event.clientX - rect.left, event.clientY - rect.top);
+    }, { passive: false });
+    viewport.onpointerdown = (event) => {
+      if (event.button !== 0 || event.pointerType === "touch") return;
+      event.preventDefault();
+      viewport.setPointerCapture(event.pointerId);
+      const x = viewport.scrollLeft + event.clientX;
+      const y = viewport.scrollTop + event.clientY;
+      viewport.onpointermove = (move) => {
+        viewport.scrollLeft = x - move.clientX;
+        viewport.scrollTop = y - move.clientY;
+      };
+    };
+    viewport.onlostpointercapture = () => { viewport.onpointermove = null; };
+    dialog.onclose = () => {
+      dialog.remove();
+      if (diagramViewer?.dialog === dialog) diagramViewer = null;
+    };
+    document.body.append(dialog);
+    diagramViewer = { dialog, original };
+    dialog.showModal();
+    zoom(1);
+  }
+
+  function closeStaleViewer() {
+    if (diagramViewer && !diagramViewer.original.isConnected) diagramViewer.dialog.close();
+  }
+
   function clearMermaidOutput(wrap) {
     delete wrap.dataset.mermaidRendered;
     mermaidState.delete(wrap);
     const oldSvg = wrap.querySelector(".prelive-mermaid-svg");
     if (oldSvg) oldSvg.remove();
+    closeStaleViewer();
     const oldErr = wrap.querySelector(".prelive-mermaid-error");
     if (oldErr) oldErr.remove();
   }
@@ -212,9 +288,21 @@
           if (!svgBox) {
             svgBox = document.createElement("div");
             svgBox.className = "prelive-mermaid-svg";
+            svgBox.setAttribute("role", "button");
+            svgBox.setAttribute("aria-label", "Enlarge Mermaid diagram");
+            svgBox.setAttribute("aria-haspopup", "dialog");
+            svgBox.tabIndex = 0;
+            svgBox.onclick = () => openDiagram(svgBox);
+            svgBox.onkeydown = (event) => {
+              if (event.key === "Enter" || event.key === " ") {
+                event.preventDefault();
+                openDiagram(svgBox);
+              }
+            };
             wrap.insertBefore(svgBox, pre);
           }
           svgBox.innerHTML = result.svg;
+          closeStaleViewer();
           wrap.dataset.mermaidRendered = "true";
           mermaidState.set(wrap, { key: renderKey });
         } catch (err) {
@@ -377,6 +465,7 @@
         rafApplyId = 0;
         const anchor = captureScrollAnchor();
         morphChildren(container, nextRoot);
+        closeStaleViewer();
         if (nextEtag) lastEtag = nextEtag;
         enhanceCodeBlocks();
         renderMermaidBlocks();

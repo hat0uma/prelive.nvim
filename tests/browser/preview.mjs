@@ -1,0 +1,69 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { chromium } from "playwright-core";
+
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), "prelive-browser-"));
+const file = path.join(dir, "site", "preview.md");
+fs.mkdirSync(path.dirname(file));
+const server = spawn("nvim", ["--headless", "-u", "NONE", "--cmd", "set rtp+=.", "-c",
+  "luafile tests/browser/server.lua", "-c", "qa!"], {
+  env: { ...process.env, PRELIVE_TEST_DIR: dir }, stdio: "inherit", windowsHide: true,
+});
+const exited = once(server, "exit");
+let browser;
+try {
+  const ready = path.join(dir, "url");
+  for (let i = 0; i < 200 && !fs.existsSync(ready) && server.exitCode === null; i++) await delay(50);
+  const url = fs.readFileSync(ready, "utf8").trim() + "preview.md";
+  browser = await chromium.launch({ channel: "chrome" });
+  const page = await browser.newPage({ viewport: { width: 390, height: 760 } });
+  page.setDefaultTimeout(8000);
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  const write = source => fs.writeFileSync(file, "# Test\n\n~~~mermaid\n" + source + "\n~~~\n");
+  const flow = "flowchart LR\n" + Array.from({ length: 12 }, (_, i) => "Step" + i).join(" --> ");
+  write(flow);
+  await page.goto(url, { waitUntil: "domcontentloaded" });
+  const diagram = page.getByRole("button", { name: "Enlarge Mermaid diagram" });
+  const viewer = page.getByRole("dialog");
+  const viewport = viewer.locator(".prelive-viewport");
+  await diagram.click();
+  const width = () => viewport.locator("svg").evaluate(svg => svg.getBoundingClientRect().width);
+  const initial = await width();
+  assert.ok(initial > 1000);
+  await viewer.getByText("Fit").click();
+  assert.ok(await width() < 390);
+  await viewer.getByLabel("Reset zoom").click();
+  assert.equal(await width(), initial);
+  await viewport.hover();
+  await page.mouse.wheel(0, -100);
+  await page.waitForFunction(w => document.querySelector(".prelive-viewport > div")
+    .shadowRoot.querySelector("svg").getBoundingClientRect().width > w, initial);
+  const left = () => viewport.evaluate(el => el.scrollLeft);
+  const before = await left();
+  await page.mouse.down();
+  await page.mouse.move(70, 380, { steps: 4 });
+  await page.mouse.up();
+  assert.ok(await left() > before);
+  await page.keyboard.press("Escape");
+  await viewer.waitFor({ state: "hidden" });
+  await diagram.press("Enter");
+  await viewer.waitFor();
+  write("graph LR\n A[");
+  await page.locator(".prelive-mermaid-error").waitFor();
+  await viewer.waitFor({ state: "hidden" });
+  write("sequenceDiagram\n Alice->>Bob: Hello");
+  await diagram.locator("svg").waitFor();
+  assert.deepEqual(errors, []);
+  console.log("Browser preview checks passed");
+} finally {
+  fs.writeFileSync(path.join(dir, "stop"), "");
+  await browser?.close();
+  await exited;
+  fs.rmSync(dir, { recursive: true, force: true });
+}
