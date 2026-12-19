@@ -78,3 +78,12 @@ jobs:
       - name: Run tests
         run: |
           nvim --headless --noplugin -u tests/minimal.vim -c "PlenaryBustedDirectory tests/ {minimal_init = 'tests/minimal.vim'}"
+
+      - name: Test Markdown client updates and Mermaid rendering
+        run: node tests/client_js_test.mjs
+
+      - name: Test the live preview in headless Chrome
+        timeout-minutes: 3
+        run: |
+          npm ci --prefix tests/browser --ignore-scripts --no-audit --no-fund
+          node tests/browser/preview.mjs

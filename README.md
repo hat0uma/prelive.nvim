@@ -280,3 +280,11 @@ To run the test suite locally without external plugins:
 ```sh
 nvim --headless --clean -u NONE -c "luafile tests/runner.lua"
 ```
+
+Run the Markdown client tests with Node.js. The browser test also requires Chrome and Neovim on the test machine. It starts a temporary loopback server and checks diagram navigation, live edits and file recovery.
+
+```sh
+node tests/client_js_test.mjs
+npm ci --prefix tests/browser --ignore-scripts
+node tests/browser/preview.mjs
+```
