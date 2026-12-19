@@ -5,7 +5,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { chromium } from "playwright-core";
+import { chromium, firefox, webkit } from "playwright-core";
+
+const engine = process.argv[2] || "chrome";
+const browsers = { chrome: chromium, firefox, webkit };
+assert.ok(Object.hasOwn(browsers, engine), "Expected chrome, firefox or webkit");
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "prelive-browser-"));
 const file = path.join(dir, "site", "preview.md");
@@ -20,7 +24,7 @@ try {
   const ready = path.join(dir, "url");
   for (let i = 0; i < 200 && !fs.existsSync(ready) && server.exitCode === null; i++) await delay(50);
   const url = fs.readFileSync(ready, "utf8").trim() + "preview.md";
-  browser = await chromium.launch({ channel: "chrome" });
+  browser = await browsers[engine].launch(engine === "chrome" ? { channel: "chrome" } : {});
   const page = await browser.newPage({ viewport: { width: 390, height: 760 } });
   page.setDefaultTimeout(8000);
   const errors = [];
@@ -124,7 +128,7 @@ try {
   await page.locator(".prelive-mermaid-svg").nth(2).waitFor({ state: "attached" });
   assert.deepEqual(await page.locator("pre.mermaid:visible").allTextContents(), ["graph LR\n A[Beta] --> B"]);
   assert.deepEqual(errors, []);
-  console.log("Browser preview checks passed");
+  console.log(engine, "browser preview checks passed");
 } finally {
   fs.writeFileSync(path.join(dir, "stop"), "");
   await browser?.close();

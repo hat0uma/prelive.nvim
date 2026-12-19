@@ -82,8 +82,11 @@ jobs:
       - name: Test Markdown client updates and Mermaid rendering
         run: node tests/client_js_test.mjs
 
-      - name: Test the live preview in headless Chrome
-        timeout-minutes: 3
+      - name: Test the live preview in Chrome, Firefox and WebKit
+        timeout-minutes: 10
         run: |
           npm ci --prefix tests/browser --ignore-scripts --no-audit --no-fund
+          tests/browser/node_modules/.bin/playwright-core install --with-deps firefox webkit
           node tests/browser/preview.mjs
+          node tests/browser/preview.mjs firefox
+          node tests/browser/preview.mjs webkit

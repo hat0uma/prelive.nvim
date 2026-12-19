@@ -296,4 +296,7 @@ Run the Markdown client tests with Node.js. The browser test also requires Chrom
 node tests/client_js_test.mjs
 npm ci --prefix tests/browser --ignore-scripts
 node tests/browser/preview.mjs
+npx --prefix tests/browser --no-install playwright-core install firefox webkit
+node tests/browser/preview.mjs firefox
+node tests/browser/preview.mjs webkit
 ```
