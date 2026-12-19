@@ -120,7 +120,7 @@ M.defaults = {
       --- @type "auto" | "default" | "dark" | "forest" | "neutral" | "base"
       theme = "auto",
 
-      --- Optional override URL or local file path to `mermaid.min.js`.
+      --- Optional HTTPS URL or local file path to `mermaid.min.js`. UNC paths are unsupported.
       --- When nil (default), serves the bundled offline Mermaid v11.17.2 from `/__prelive/mermaid.min.js`.
       --- @type string?
       src = nil,

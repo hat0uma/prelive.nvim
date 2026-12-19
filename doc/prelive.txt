@@ -177,7 +177,7 @@ The `setup` function accepts a table with the following options:
           --- @type "auto" | "default" | "dark" | "forest" | "neutral" | "base"
           theme = "auto",
 
-          --- Optional override URL or local file path to `mermaid.min.js`.
+          --- Optional HTTPS URL or local file path to `mermaid.min.js`. UNC paths are unsupported.
           --- When nil (default), serves bundled offline Mermaid v11.17.2 (MIT).
           --- @type string?
           src = nil,
@@ -278,7 +278,17 @@ The following functions are available for use in Lua:
 
     -- Start the server and open the specified file in the browser.
     -- Returns the opened preview URL (or nil on failure).
-    local opts = { watch = true, open = true, bufnr = 0 }
+    local opts = {
+      watch = true,
+      open = true,
+      bufnr = vim.api.nvim_get_current_buf(), -- Optional buffer to attach.
+      reload_mode = "full", -- Use "morph" for in-place static HTML updates.
+      morph_selector = "body", -- CSS selector to patch in morph mode.
+      security = { -- Per-directory overrides for static responses.
+        allow_same_origin_frame = false, -- Allow same-origin framing if true.
+        allow_svg_object = false, -- Allow same-origin objects, including SVG.
+      },
+    }
     local url = prelive.go(dir, file, opts)
 
     -- Preview a Neovim buffer directly (0 or nil for current buffer).
@@ -286,6 +296,20 @@ The following functions are available for use in Lua:
 
     -- Show the status of the served directories and open one in the browser.
     prelive.status()
+
+    -- Force reload the served directory (defaults to cwd when omitted).
+    prelive.reload(dir)
+
+    -- Send an SSE event to clients of dir (nil uses the current directory).
+    -- Data can be a string or a JSON-encodable table. Static HTML previews
+    -- handle "anchor" and "navigate". Custom events need a client listener.
+    local sent = prelive.broadcast(dir, "anchor", { anchor = "intro" })
+    prelive.broadcast(dir, "navigate", { path = "guide.html", anchor = "setup" })
+
+    -- Switch to another existing directory without changing the preview URL.
+    -- Keep using the original dir as the key. Set reload = true to notify
+    -- clients immediately (default false). Both APIs return a boolean.
+    local switched = prelive.set_root(dir, new_dir, { reload = true })
 
     -- Select a directory to stop serving (using `vim.ui.select`).
     prelive.select_close()
@@ -295,9 +319,6 @@ The following functions are available for use in Lua:
 
     -- Open the log file in a new tab.
     prelive.open_log()
-
-    -- Force reload the served directory (defaults to cwd when omitted).
-    prelive.reload(dir)
 <
 
 
