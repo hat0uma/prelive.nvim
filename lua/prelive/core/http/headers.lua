@@ -20,9 +20,11 @@ local HEADER_CASE_CACHE = {
   ["cross-origin-resource-policy"] = "Cross-Origin-Resource-Policy",
   ["content-security-policy"] = "Content-Security-Policy",
   ["x-accel-buffering"] = "X-Accel-Buffering",
+  ["x-prelive-fragment"] = "X-Prelive-Fragment",
 }
 
---- Convert header case for case-insensitive comparison (full lowercase normalization + cache).
+--- Convert header case for case-insensitive comparison.
+--- Only caches known canonical header names so arbitrary client headers cannot grow the cache unboundedly.
 --- @param header string
 --- @return string
 local function convert_header_case(header)
@@ -32,12 +34,10 @@ local function convert_header_case(header)
   end
   local lower = header:lower()
   cached = HEADER_CASE_CACHE[lower]
-  if not cached then
-    cached = (lower:gsub("^%l", string.upper):gsub("-%l", string.upper))
-    HEADER_CASE_CACHE[lower] = cached
+  if cached then
+    return cached
   end
-  HEADER_CASE_CACHE[header] = cached
-  return cached
+  return (lower:gsub("^%l", string.upper):gsub("-%l", string.upper))
 end
 
 --- Validate header name and value to prevent CRLF / NUL injection.

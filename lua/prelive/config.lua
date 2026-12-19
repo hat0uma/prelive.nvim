@@ -8,8 +8,13 @@ M.LOG_FILE_PATH = vim.fs.joinpath(ok_log_dir and log_dir or vim.fn.stdpath("cach
 local LOOPBACK_HOSTS = {
   ["127.0.0.1"] = true,
   ["::1"] = true,
+  ["[::1]"] = true,
   ["localhost"] = true,
 }
+
+function M.is_loopback(host)
+  return LOOPBACK_HOSTS[host:lower()] == true
+end
 
 --- Host used when a non-loopback host is configured without `security.allow_remote`.
 local FALLBACK_HOST = "127.0.0.1"
@@ -104,6 +109,22 @@ M.defaults = {
     --- Enable offline Tree-sitter syntax highlighting for fenced code blocks.
     --- @type boolean
     highlight = true,
+
+    --- Mermaid diagram preview settings for ```mermaid fenced code blocks.
+    mermaid = {
+      --- Enable Mermaid diagram rendering.
+      --- @type boolean
+      enabled = true,
+
+      --- Follow the preview theme or choose a fixed Mermaid theme.
+      --- @type "auto" | "default" | "dark" | "forest" | "neutral" | "base"
+      theme = "auto",
+
+      --- Optional HTTPS URL or local file path to `mermaid.min.js`. UNC paths are unsupported.
+      --- When nil (default), serves the bundled offline Mermaid v11.17.2 from `/__prelive/mermaid.min.js`.
+      --- @type string?
+      src = nil,
+    },
   },
 
   --- @class prelive.Config.Security
@@ -111,6 +132,11 @@ M.defaults = {
     --- Allow binding to non-loopback hosts (e.g. "0.0.0.0").
     --- @type boolean
     allow_remote = false,
+
+    --- Also share unsaved Markdown edits and cursor events on non-loopback servers.
+    --- Enable only when every client is trusted. This server has no authentication.
+    --- @type boolean
+    allow_remote_buffers = false,
 
     --- Enforce Host header allowlist (DNS rebinding protection).
     --- @type boolean
@@ -168,15 +194,24 @@ local function validate_config(cfg)
     return type(v) == "number" and v >= 0 and v <= 65535 and math.floor(v) == v
   end, false, "integer between 0 and 65535")
 
+  util.validate("markdown", cfg.markdown, "table", false)
+  util.validate("markdown.mermaid", cfg.markdown.mermaid, "table", false)
+  util.validate("markdown.mermaid.enabled", cfg.markdown.mermaid.enabled, "boolean", false)
+  util.validate("markdown.mermaid.src", cfg.markdown.mermaid.src, "string", true)
   util.validate("markdown.theme", cfg.markdown.theme, function(v)
     return v == "auto" or v == "light" or v == "dark"
   end, false, '"auto" | "light" | "dark"')
+  local diagram_themes = { auto = true, default = true, dark = true, forest = true, neutral = true, base = true }
+  util.validate("markdown.mermaid.theme", cfg.markdown.mermaid.theme, function(v)
+    return diagram_themes[v] == true
+  end, false, "a supported Mermaid theme or auto")
   util.validate("markdown.allow_raw_html", cfg.markdown.allow_raw_html, function(v)
     return type(v) == "boolean" or v == "safe"
   end, false, 'boolean | "safe"')
   util.validate("markdown.extensions", cfg.markdown.extensions, "table", false)
 
-  if not cfg.security.allow_remote and not LOOPBACK_HOSTS[cfg.server.host:lower()] then
+  util.validate("security.allow_remote_buffers", cfg.security.allow_remote_buffers, "boolean", false)
+  if not cfg.security.allow_remote and not M.is_loopback(cfg.server.host) then
     -- Notify instead of raising, so users get a readable message rather than a
     -- Lua stack trace, and keep the plugin usable on a safe loopback address.
     vim.notify(

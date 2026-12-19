@@ -117,12 +117,16 @@ function HTTPResponse:write(body, size, status_code)
 
   if self._connection:is_closing() then
     log.warn("Connection is already closing")
-    return
+    return "connection closing"
   end
 
-  self._connection:write(payload, function(err)
+  local is_uv = type(self._connection) == "userdata"
+  local write_req, write_err = self._connection:write(payload, function(err)
     coroutine.resume(thread, err)
   end)
+  if is_uv and not write_req then
+    return tostring(write_err or "write failed")
+  end
   return coroutine.yield() --- @type string?
 end
 
@@ -147,12 +151,16 @@ function HTTPResponse:write_header(status_code)
 
   if self._connection:is_closing() then
     log.info("Connection is already closing")
-    return
+    return "connection closing"
   end
 
-  self._connection:write(header_str, function(err)
+  local is_uv = type(self._connection) == "userdata"
+  local write_req, write_err = self._connection:write(header_str, function(err)
     coroutine.resume(thread, err)
   end)
+  if is_uv and not write_req then
+    return tostring(write_err or "write failed")
+  end
   return coroutine.yield() --- @type string?
 end
 
@@ -207,8 +215,9 @@ function HTTPResponse:write_chunk_nonblocking(data, on_done)
   end
 
   local payload = self._chunked and string.format("%x\r\n%s\r\n", #data, data) or data
-  local ok, write_err = pcall(function()
-    self._connection:write(payload, function(err)
+  local is_uv = type(self._connection) == "userdata"
+  local ok, write_req, write_err = pcall(function()
+    return self._connection:write(payload, function(err)
       if on_done then
         on_done(err)
       end
@@ -217,18 +226,23 @@ function HTTPResponse:write_chunk_nonblocking(data, on_done)
 
   if not ok then
     if on_done then
-      on_done(tostring(write_err))
+      on_done(tostring(write_req))
+    end
+    return false
+  end
+  if is_uv and not write_req then
+    if on_done then
+      on_done(tostring(write_err or "write failed"))
     end
     return false
   end
   return true
 end
 
---- Format and send an SSE frame non-blockingly.
+--- Format an SSE frame into wire text once (reusable across multiple subscribers).
 --- @param frame { event?: string, data?: string, id?: string|integer, retry?: integer, comment?: string }
---- @param on_done? fun(err?: string)
---- @return boolean accepted
-function HTTPResponse:write_sse(frame, on_done)
+--- @return string
+function HTTPResponse.format_sse_frame(frame)
   local lines = {}
   if frame.comment then
     lines[#lines + 1] = ": " .. frame.comment
@@ -248,8 +262,15 @@ function HTTPResponse:write_sse(frame, on_done)
     end
   end
   lines[#lines + 1] = "\n"
+  return table.concat(lines, "\n")
+end
 
-  return self:write_chunk_nonblocking(table.concat(lines, "\n"), on_done)
+--- Format and send an SSE frame non-blockingly.
+--- @param frame { event?: string, data?: string, id?: string|integer, retry?: integer, comment?: string }
+--- @param on_done? fun(err?: string)
+--- @return boolean accepted
+function HTTPResponse:write_sse(frame, on_done)
+  return self:write_chunk_nonblocking(HTTPResponse.format_sse_frame(frame), on_done)
 end
 
 --- Close an active stream idempotently and release socket/connection entry.
@@ -260,25 +281,38 @@ function HTTPResponse:end_stream()
   self._stream_closed = true
 
   local socket = self._connection
+  local finished = false
+  local drain_timer = nil
+
   local function finish()
+    if finished then
+      return
+    end
+    finished = true
+    util.safe_close(drain_timer)
+    drain_timer = nil
     if self._on_stream_close then
       local cb = self._on_stream_close
       self._on_stream_close = nil
       pcall(cb)
     end
-    if not socket:is_closing() then
-      socket:close()
-    end
+    util.safe_close(socket)
   end
 
   if self._chunked and not socket:is_closing() and (not socket.is_writable or socket:is_writable()) then
-    local ok = pcall(function()
-      socket:write("0\r\n\r\n", function()
+    local is_uv = type(socket) == "userdata"
+    local ok, write_req = pcall(function()
+      return socket:write("0\r\n\r\n", function()
         finish()
       end)
     end)
-    if not ok then
+    if not ok or (is_uv and not write_req) then
       finish()
+    elseif is_uv and not finished then
+      drain_timer = vim.uv.new_timer()
+      if drain_timer then
+        drain_timer:start(2000, 0, finish)
+      end
     end
   else
     finish()

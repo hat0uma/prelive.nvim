@@ -13,12 +13,13 @@ function M.decode(url)
   return vim.uri_decode(url)
 end
 
---- Decode URL request path and reject dangerous characters (NUL, backslash, control chars).
+--- Decode URL request path and reject dangerous characters (NUL, backslash).
+--- Note: `+` is a literal character in URL paths (only query strings treat `+` as space).
 --- @param raw_path string
 --- @return string? decoded
 --- @return string? err
 function M.decode_path(raw_path)
-  local ok, decoded = pcall(M.decode, raw_path)
+  local ok, decoded = pcall(vim.uri_decode, raw_path)
   if not ok or type(decoded) ~= "string" then
     return nil, "Invalid URL encoding in request path."
   end

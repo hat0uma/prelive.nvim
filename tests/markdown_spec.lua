@@ -1,5 +1,48 @@
 local parser = require("prelive.markdown.parser")
 
+describe("Markdown buffer cache", function()
+  local service, buf
+  after_each(function()
+    service:close()
+    vim.api.nvim_buf_delete(buf, { force = true })
+  end)
+
+  it("keeps cached renders on re-entry and invalidates on edits, reloads and saves", function()
+    local notifications = 0
+    service = require("prelive.markdown"):new({
+      on_buffer_change = function()
+        notifications = notifications + 1
+      end,
+    })
+    buf = vim.api.nvim_create_buf(true, false)
+    vim.api.nvim_buf_set_name(buf, vim.fn.tempname() .. ".md")
+    service:attach_autocmds()
+    local key = "/static/1/\0" .. require("prelive.util").normalize_dir(vim.api.nvim_buf_get_name(buf))
+    local function fire(event)
+      vim.api.nvim_exec_autocmds(event, { buffer = buf, group = service._augroup })
+    end
+    service._cache[key] = {}
+    fire("BufEnter")
+    assert.is_not_nil(service._cache[key])
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "draft" })
+    fire("BufEnter")
+    assert.is_nil(service._cache[key])
+    service._cache[key] = {}
+    fire("BufEnter")
+    assert.is_not_nil(service._cache[key])
+    vim.bo[buf].modified = false
+    fire("BufReadPost")
+    fire("BufEnter")
+    assert.is_nil(service._cache[key])
+    assert.is_nil(service._buf_paths[buf])
+    assert.are_equal(1, notifications)
+    service._cache[key] = {}
+    fire("BufWritePost")
+    assert.is_nil(service._cache[key])
+    assert.are_equal(2, notifications)
+  end)
+end)
+
 describe("markdown parser", function()
   it("renders HTML headings at all six levels with shared Markdown anchors", function()
     for level = 1, 6 do
@@ -145,5 +188,29 @@ describe("markdown parser", function()
     local elapsed_ms = (vim.uv.hrtime() - t0) / 1e6
     assert.is_truthy(#html > 0)
     assert.is_true(elapsed_ms < 500, "took too long: " .. tostring(elapsed_ms) .. "ms")
+  end)
+
+  it("should scan blank lines inside lists in linear time", function()
+    local md = "- item\n" .. string.rep("\n", 3000) .. "  continued\n"
+    local t0 = vim.uv.hrtime()
+    local html = parser.render(md)
+    local elapsed_ms = (vim.uv.hrtime() - t0) / 1e6
+    assert.is_truthy(html:find("continued", 1, true))
+    assert.is_true(elapsed_ms < 250, "list blank-line scan took too long: " .. tostring(elapsed_ms) .. "ms")
+  end)
+
+  it("should produce well-distributed 64-bit hashes without low-bit loss", function()
+    local tails = {}
+    local unique_tails = 0
+    for i = 1, 200 do
+      local h = parser.hash("sample-input-" .. tostring(i))
+      assert.are_equal(16, #h)
+      local tail = h:sub(14, 16)
+      if not tails[tail] then
+        tails[tail] = true
+        unique_tails = unique_tails + 1
+      end
+    end
+    assert.is_true(unique_tails > 150, "expected well-distributed low bits, got " .. tostring(unique_tails))
   end)
 end)

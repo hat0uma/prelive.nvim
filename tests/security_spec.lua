@@ -269,6 +269,20 @@ describe("security regressions", function()
       end
     end)
 
+    it("requires separate consent for remote buffer and cursor sync without changing local previews", function()
+      local cfg = vim.deepcopy(config.defaults)
+      cfg.security.allow_remote = true
+      local remote = PreLiveServer:new("0.0.0.0", 0, cfg)
+      assert.is_false(remote._markdown_options.live_buffer_sync)
+      assert.is_false(remote._markdown_options.sync_scroll)
+      for _, host in ipairs({ "127.0.0.1", "::1", "[::1]", "localhost" }) do
+        assert.is_true(config.is_loopback(host))
+        assert.is_true(PreLiveServer:new(host, 0, cfg)._markdown_options.live_buffer_sync)
+      end
+      cfg.security.allow_remote_buffers = true
+      assert.is_true(PreLiveServer:new("0.0.0.0", 0, cfg)._markdown_options.live_buffer_sync)
+    end)
+
     it("should block binding to non-loopback host unless security.allow_remote = true", function()
       -- Rejected without raising: warns and falls back to loopback.
       local notified ---@type string?
@@ -291,7 +305,7 @@ describe("security regressions", function()
   end)
 
   describe("4. Static & Markdown middleware traversal, symlink, XSS, ETag & HEAD", function()
-    local base_dir, root_dir, sibling_dir, mw, md_mw
+    local base_dir, root_dir, sibling_dir, mw, md_mw, has_symlinks
 
     before_each(function()
       base_dir = vim.fn.tempname()
@@ -303,8 +317,11 @@ describe("security regressions", function()
       vim.fn.writefile({ "<h1>hello</h1>" }, vim.fs.joinpath(root_dir, "index.html"))
       vim.fn.writefile({ "TOP_SECRET" }, vim.fs.joinpath(sibling_dir, "secret.txt"))
       vim.fn.writefile({ "# SECRET MD" }, vim.fs.joinpath(sibling_dir, "secret.md"))
-      vim.uv.fs_symlink(vim.fs.joinpath(sibling_dir, "secret.txt"), vim.fs.joinpath(root_dir, "escape_link.txt"))
-      vim.uv.fs_symlink(vim.fs.joinpath(sibling_dir, "secret.md"), vim.fs.joinpath(root_dir, "escape_link.md"))
+      local ok_link1 =
+        vim.uv.fs_symlink(vim.fs.joinpath(sibling_dir, "secret.txt"), vim.fs.joinpath(root_dir, "escape_link.txt"))
+      local ok_link2 =
+        vim.uv.fs_symlink(vim.fs.joinpath(sibling_dir, "secret.md"), vim.fs.joinpath(root_dir, "escape_link.md"))
+      has_symlinks = ok_link1 == true and ok_link2 == true
 
       mw = static("/static/1/", root_dir)
       md_mw = markdown_mw("/static/1/", root_dir, {
@@ -320,11 +337,14 @@ describe("security regressions", function()
     end)
 
     it("should block directory traversal, sibling prefix bypass, and symlink escape in static", function()
-      for _, bad_path in ipairs({
+      local bad_paths = {
         "/static/1/../../etc/passwd",
         "/static/1/../site_secret/secret.txt",
-        "/static/1/escape_link.txt",
-      }) do
+      }
+      if has_symlinks then
+        bad_paths[#bad_paths + 1] = "/static/1/escape_link.txt"
+      end
+      for _, bad_path in ipairs(bad_paths) do
         local sock = create_dummy_socket()
         local res = HTTPResponse:new(sock)
         mw(make_req("GET", bad_path), res, function() end)
@@ -334,10 +354,13 @@ describe("security regressions", function()
     end)
 
     it("should block traversal and symlink escape in markdown middleware", function()
-      for _, bad_path in ipairs({
+      local bad_paths = {
         "/static/1/../site_secret/secret.md",
-        "/static/1/escape_link.md",
-      }) do
+      }
+      if has_symlinks then
+        bad_paths[#bad_paths + 1] = "/static/1/escape_link.md"
+      end
+      for _, bad_path in ipairs(bad_paths) do
         local sock = create_dummy_socket()
         local res = HTTPResponse:new(sock)
         md_mw(make_req("GET", bad_path), res, function() end)
@@ -349,27 +372,38 @@ describe("security regressions", function()
     it("should escape HTML special characters in directory listing", function()
       local subdir = vim.fs.joinpath(root_dir, "list")
       vim.fn.mkdir(subdir, "p")
-      local filename = '"><img src=x onerror=alert(1)>.txt'
-      local sock = create_dummy_socket()
-      local res = HTTPResponse:new(sock)
-      local req = make_req("GET", "/static/1/list/")
-      local original_dir = vim.fs.dir
-      if vim.fn.has("win32") == 1 then
-        -- Windows disallows these characters on disk. Supply the same directory entry.
-        vim.fs.dir = function()
-          return coroutine.wrap(function()
-            coroutine.yield(filename, "file")
-          end)
+      -- Portable filename with `&` and `'` (valid on both POSIX and Windows NTFS)
+      vim.fn.writefile({ "x" }, vim.fs.joinpath(subdir, "a'&b.txt"))
+
+      local sock_disk = create_dummy_socket()
+      local res_disk = HTTPResponse:new(sock_disk)
+      mw(make_req("GET", "/static/1/list/"), res_disk, function() end)
+      assert.are_equal(status.OK, res_disk:get_status())
+      assert.is_truthy(sock_disk.data:find("a&#39;&amp;b.txt", 1, true))
+
+      -- Mock vim.fs.dir to also verify escaping of `"`, `<`, `>` on all platforms including Windows
+      local orig_fs_dir = vim.fs.dir
+      vim.fs.dir = function()
+        local items = { { '"><img src=x onerror=alert(1)>.txt', "file" } }
+        local idx = 0
+        return function()
+          idx = idx + 1
+          local item = items[idx]
+          if item then
+            return item[1], item[2]
+          end
         end
-      else
-        vim.fn.writefile({ "x" }, vim.fs.joinpath(subdir, filename))
       end
-      local ok, err = pcall(mw, req, res, function() end)
-      vim.fs.dir = original_dir
-      assert.is_true(ok, tostring(err))
-      assert.are_equal(status.OK, res:get_status())
-      assert.is_truthy(sock.data:find("&lt;img src=x onerror=alert(1)&gt;", 1, true))
-      assert.is_nil(sock.data:find("<img src=x onerror=alert(1)>", 1, true))
+      local ok, err = pcall(function()
+        local sock = create_dummy_socket()
+        local res = HTTPResponse:new(sock)
+        mw(make_req("GET", "/static/1/list/"), res, function() end)
+        assert.are_equal(status.OK, res:get_status())
+        assert.is_nil(sock.data:find("<img src=x onerror=alert(1)>", 1, true))
+        assert.is_truthy(sock.data:find("&quot;&gt;&lt;img", 1, true))
+      end)
+      vim.fs.dir = orig_fs_dir
+      assert(ok, err)
     end)
 
     it("should return 304 Not Modified on ETag / If-Modified-Since match and support HEAD", function()
@@ -444,11 +478,18 @@ describe("security regressions", function()
       assert.is_truthy(res:find("Cross-Origin-Resource-Policy: same-origin", 1, true))
       assert.is_nil(res:find("custom-injected-token", 1, true))
 
-      local csp = md_template.build_csp_header()
-      assert.is_truthy(csp:find("script-src 'self'", 1, true))
-      assert.is_nil(csp:find("unsafe-inline", 1, true))
-      assert.is_nil(csp:find("unsafe-eval", 1, true))
-      assert.is_truthy(res:find(csp, 1, true))
+      local strict_csp = md_template.build_csp_header({ mermaid_enabled = false })
+      assert.is_truthy(strict_csp:find("script-src 'self';", 1, true))
+      assert.is_nil(strict_csp:find("unsafe-inline", 1, true))
+      assert.is_nil(strict_csp:find("unsafe-eval", 1, true))
+
+      local active_csp = md_template.build_csp_header({
+        mermaid_enabled = cfg.markdown.mermaid.enabled,
+        mermaid_src = cfg.markdown.mermaid.src,
+      })
+      assert.is_nil(active_csp:find("script-src[^;]*unsafe%-inline"))
+      assert.is_nil(active_csp:find("unsafe-eval", 1, true))
+      assert.is_truthy(res:find(active_csp, 1, true))
     end)
   end)
 end)

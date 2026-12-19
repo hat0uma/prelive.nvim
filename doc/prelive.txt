@@ -28,7 +28,8 @@ built-in Markdown preview for Neovim.
     - Smooth cursor-line scroll sync (`CursorMoved`/`CursorMovedI` via `data-source-line`).
     - GitHub alerts (`NOTE`, `TIP`, `IMPORTANT`, `WARNING`, `CAUTION`) and angle-bracket URL links.
     - Embedded HTML including headings (h1–h6), collapsible details, summaries, keyboard keys, aligned paragraphs, images and tables.
-    - Offline Tree-sitter syntax highlighting for fenced code blocks (automatically uses installed Neovim parsers).
+    - Offline Tree-sitter syntax highlighting for fenced code blocks (automatically uses installed Neovim parsers) and Mermaid diagram preview (`securityLevel: "strict"`, theme-synced, bundled Mermaid v11.17.2 for 100% offline rendering).
+    - Use Source to inspect a diagram and Copy to copy its Mermaid text. Click a Mermaid diagram or press Enter to open it at full size. Use the wheel or buttons to zoom, drag to pan, Fit to see the entire diagram, and Esc to close. Save the diagram as SVG or PNG from the viewer.
     - Browser UI theme toggle (**Auto / Light / Dark**, persisted in `localStorage`) and hover **Copy** button on code blocks.
     - Automatic `README.md` rendering when `index.html` is absent, plus `?raw=1` and `?fragment=1` endpoints.
 - **Asynchronous & non-blocking**: Implemented in Lua using `vim.uv`, keeping Neovim’s UI responsive.
@@ -165,12 +166,33 @@ The `setup` function accepts a table with the following options:
         --- Enable offline Tree-sitter syntax highlighting for fenced code blocks.
         --- @type boolean
         highlight = true,
+
+        --- Mermaid diagram preview settings for ```mermaid fenced code blocks.
+        mermaid = {
+          --- Enable Mermaid diagram rendering.
+          --- @type boolean
+          enabled = true,
+
+          --- Follow the preview theme or choose a fixed Mermaid theme.
+          --- @type "auto" | "default" | "dark" | "forest" | "neutral" | "base"
+          theme = "auto",
+
+          --- Optional HTTPS URL or local file path to `mermaid.min.js`. UNC paths are unsupported.
+          --- When nil (default), serves bundled offline Mermaid v11.17.2 (MIT).
+          --- @type string?
+          src = nil,
+        },
       },
 
       security = {
         --- Allow binding to non-loopback hosts (e.g. "0.0.0.0").
         --- @type boolean
         allow_remote = false,
+
+        --- Also share unsaved Markdown edits and cursor events on non-loopback servers.
+        --- Enable only when every client is trusted. This server has no authentication.
+        --- @type boolean
+        allow_remote_buffers = false,
 
         --- Enforce Host header allowlist (DNS rebinding protection).
         --- @type boolean
@@ -256,7 +278,17 @@ The following functions are available for use in Lua:
 
     -- Start the server and open the specified file in the browser.
     -- Returns the opened preview URL (or nil on failure).
-    local opts = { watch = true, open = true, bufnr = 0 }
+    local opts = {
+      watch = true,
+      open = true,
+      bufnr = vim.api.nvim_get_current_buf(), -- Optional buffer to attach.
+      reload_mode = "full", -- Use "morph" for in-place static HTML updates.
+      morph_selector = "body", -- CSS selector to patch in morph mode.
+      security = { -- Per-directory overrides for static responses.
+        allow_same_origin_frame = false, -- Allow same-origin framing if true.
+        allow_svg_object = false, -- Allow same-origin objects, including SVG.
+      },
+    }
     local url = prelive.go(dir, file, opts)
 
     -- Preview a Neovim buffer directly (0 or nil for current buffer).
@@ -264,6 +296,20 @@ The following functions are available for use in Lua:
 
     -- Show the status of the served directories and open one via `vim.ui.open()`.
     prelive.status()
+
+    -- Force reload the served directory (defaults to cwd when omitted).
+    prelive.reload(dir)
+
+    -- Send an SSE event to clients of dir (nil uses the current directory).
+    -- Data can be a string or a JSON-encodable table. Static HTML previews
+    -- handle "anchor" and "navigate". Custom events need a client listener.
+    local sent = prelive.broadcast(dir, "anchor", { anchor = "intro" })
+    prelive.broadcast(dir, "navigate", { path = "guide.html", anchor = "setup" })
+
+    -- Switch to another existing directory without changing the preview URL.
+    -- Keep using the original dir as the key. Set reload = true to notify
+    -- clients immediately (default false). Both APIs return a boolean.
+    local switched = prelive.set_root(dir, new_dir, { reload = true })
 
     -- Select a directory to stop serving (using `vim.ui.select`).
     prelive.select_close()
@@ -273,11 +319,16 @@ The following functions are available for use in Lua:
 
     -- Open the log file in a new tab.
     prelive.open_log()
-
-    -- Force reload the served directory (defaults to cwd when omitted).
-    prelive.reload(dir)
 <
 
+
+
+Note (`reload_mode = "morph"`): Morph mode patches `morph_selector` and
+`document.title` without a full reload, and automatically falls back to a
+full reload if `<head>` inline `<style>` content or stylesheet/script URLs
+change. Because content changes inside external CSS/JS files with unchanged
+URLs cannot be detected, use `reload_mode = "full"` when editing external
+CSS/JS files.
 
 🤝 CONTRIBUTING                     *prelive-prelive.nvim-🤝-contributing*
 

@@ -366,8 +366,102 @@ body { margin: 0; padding: 0; min-height: 100vh; }
 .prelive-status[data-state="connected"] .prelive-status-dot { background-color: var(--success-fg); }
 .prelive-status[data-state="reconnecting"] .prelive-status-dot { background-color: var(--attention-fg); }
 .prelive-status[data-state="disconnected"] .prelive-status-dot { background-color: var(--danger-fg); }
+.prelive-status[data-state="missing"] .prelive-status-dot { background-color: var(--attention-fg); }
 
 @media print {
   .prelive-controls, .prelive-copy-btn { display: none !important; }
   .markdown-body { max-width: none; padding: 0; }
 }
+
+/* Mermaid diagrams */
+.markdown-body .prelive-mermaid {
+  margin: 0 0 16px;
+}
+.markdown-body .prelive-mermaid-svg {
+  display: flex;
+  justify-content: center;
+  padding: 16px;
+  overflow-x: auto;
+  background-color: var(--bg-muted);
+  border: 1px solid var(--border-muted);
+  border-radius: 6px;
+}
+.markdown-body .prelive-mermaid-svg svg {
+  max-width: 100%;
+  height: auto;
+}
+.prelive-diagram-tools {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.prelive-mermaid:not([data-mermaid-rendered="true"]) .prelive-source-toggle,
+.prelive-mermaid[data-show-source="true"] > .prelive-mermaid-svg,
+.markdown-body .prelive-mermaid[data-mermaid-rendered="true"]:not([data-show-source="true"]) > pre.mermaid {
+  display: none;
+}
+.markdown-body .prelive-mermaid-error {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin-bottom: 8px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--danger-fg);
+  color: var(--danger-fg);
+  font-size: 12px;
+  font-family: var(--font-mono);
+}
+
+.markdown-body .prelive-mermaid-svg { cursor: zoom-in; }
+body[data-mermaid-theme="dark"] { --diagram-bg: #161b22; }
+body:is([data-mermaid-theme="default"], [data-mermaid-theme="forest"],
+        [data-mermaid-theme="neutral"], [data-mermaid-theme="base"]) { --diagram-bg: #fff; }
+.markdown-body .prelive-mermaid-svg,
+.prelive-viewport { background-color: var(--diagram-bg, var(--bg-muted)); }
+.markdown-body .prelive-mermaid-svg:hover,
+.markdown-body .prelive-mermaid-svg:focus-visible { border-color: var(--accent-fg); }
+
+.prelive-viewer {
+  width: 94vw;
+  height: 90dvh;
+  padding: 0;
+  border: 1px solid var(--border-default);
+  border-radius: 12px;
+  color: var(--fg-default);
+  background: var(--bg-default);
+}
+.prelive-viewer[open] { display: flex; flex-direction: column; }
+.prelive-viewer::backdrop { background: rgb(0 0 0 / 55%); }
+.prelive-viewer-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 10px;
+  border-bottom: 1px solid var(--border-muted);
+}
+.prelive-diagram-tools button, .prelive-viewer-tools button {
+  color: inherit;
+  background: var(--bg-muted);
+  border: 1px solid var(--border-default);
+  border-radius: 6px;
+  font: 600 14px var(--font-sans);
+  min-width: 34px;
+  padding: 7px;
+  cursor: pointer;
+}
+.prelive-diagram-tools button:hover, .prelive-viewer-tools button:hover { border-color: var(--accent-fg); }
+.prelive-viewer-tools button:last-child { margin-left: auto; }
+.prelive-viewport {
+  display: flex;
+  overflow: auto;
+  flex: 1;
+  overscroll-behavior: contain;
+  cursor: grab;
+  user-select: none;
+}
+.prelive-viewport:active { cursor: grabbing; }
+.prelive-viewport > div { flex: none; margin: auto; }
+
+@media print { .prelive-diagram-tools, .prelive-viewer { display: none !important; } }
