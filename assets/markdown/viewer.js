@@ -22,6 +22,7 @@ function createViewer() {
       ctx.fillRect(0, 0, canvas.width, canvas.height);
       ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
       blob = await new Promise(resolve => canvas.toBlob(resolve, "image/png"));
+      if (!blob) throw new Error("Could not encode the diagram as PNG");
     }
     const link = document.createElement("a");
     link.href = URL.createObjectURL(blob);
@@ -33,6 +34,11 @@ function createViewer() {
   function openDiagram(box) {
     const original = box.querySelector("svg");
     if (!original || diagramViewer?.dialog.open) return;
+    const valid = size => Number.isFinite(size) && size > 0;
+    let bounds = original.viewBox?.baseVal;
+    if (!valid(bounds?.width) || !valid(bounds?.height)) bounds = original.getBoundingClientRect();
+    const { width, height } = bounds;
+    if (!valid(width) || !valid(height)) return;
     const dialog = document.createElement("dialog");
     dialog.className = "prelive-viewer";
     dialog.setAttribute("aria-label", "Mermaid diagram");
@@ -54,8 +60,6 @@ function createViewer() {
     viewport.firstElementChild.attachShadow({ mode: "open" }).append(svg);
     svg.style.maxWidth = "none";
     svg.style.display = "block";
-    const width = original.viewBox.baseVal.width || original.getBoundingClientRect().width;
-    const height = original.viewBox.baseVal.height || original.getBoundingClientRect().height;
     let scale = 1;
     function zoom(next, x = viewport.clientWidth / 2, y = viewport.clientHeight / 2) {
       const ratio = Math.min(8, Math.max(0.01, next));

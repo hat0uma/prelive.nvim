@@ -47,6 +47,26 @@ try {
   await page.getByText("Copied!").waitFor();
   assert.equal(await page.evaluate(() => window.copied), flow);
   await page.getByRole("button", { name: "Diagram", exact: true }).click();
+  // A custom renderer may provide only CSS dimensions or no usable size.
+  const inline = diagram.locator("svg");
+  const attributes = await inline.evaluate(svg => {
+    const saved = [svg.getAttribute("viewBox"), svg.getAttribute("style")];
+    svg.removeAttribute("viewBox");
+    svg.style.cssText = "width: 0; height: 0";
+    return saved;
+  });
+  await diagram.press("Enter");
+  assert.equal(await viewer.count(), 0);
+  await inline.evaluate(svg => { svg.style.cssText = "width: 120px; height: 60px"; });
+  await diagram.click();
+  await viewer.waitFor();
+  assert.equal(await viewport.locator("svg").evaluate(svg => svg.getBoundingClientRect().width), 120);
+  await page.keyboard.press("Escape");
+  await viewer.waitFor({ state: "hidden" });
+  await inline.evaluate((svg, [viewBox, style]) => {
+    svg.setAttribute("viewBox", viewBox);
+    svg.setAttribute("style", style || "");
+  }, attributes);
   await diagram.click();
   const width = () => viewport.locator("svg").evaluate(svg => svg.getBoundingClientRect().width);
   const initial = await width();
