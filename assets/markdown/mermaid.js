@@ -28,6 +28,8 @@ function createDiagramRenderer(root, container, config, darkSchemeQuery, viewer)
     }
     mermaidLoadPromise = new Promise((resolve) => {
       const script = document.createElement("script");
+      if (root.dataset.mermaidIntegrity) script.integrity = root.dataset.mermaidIntegrity;
+      script.referrerPolicy = "no-referrer";
       script.src = config.mermaidSrc;
       script.async = true;
       script.addEventListener("load", () => {

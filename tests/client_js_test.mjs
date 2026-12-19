@@ -1,9 +1,14 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
 
 const asset = file => fs.readFileSync(path.resolve("assets/markdown", file), "utf8");
+const digest = createHash("sha256").update(fs.readFileSync("assets/markdown/vendor/mermaid.min.js")).digest();
+assert.ok(asset("vendor/MERMAID_PROVENANCE.md").includes(digest.toString("hex")), "Mermaid digest differs from provenance");
+assert.ok(fs.readFileSync("lua/prelive/markdown/template.lua", "utf8").includes("sha256-" + digest.toString("base64")),
+  "Mermaid digest differs from browser integrity metadata");
 const clientJsCode = ['(() => { "use strict";', ...asset("client.list").trim().split(/\s+/).map(asset), "})();"].join("\n");
 
 // Minimal DOM & Browser Environment Mock capable of executing assets/markdown/client.js directly

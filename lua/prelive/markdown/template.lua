@@ -7,6 +7,7 @@ local M = {}
 M.CSS_PATH = "/__prelive/md.css"
 M.JS_PATH = "/__prelive/md.js"
 M.MERMAID_JS_PATH = "/__prelive/mermaid.min.js"
+local BUNDLED_INTEGRITY = "sha256-WB7X10vZBI0OOpE2OSfXLvIpQtdyJUayf3zCnjU5Drg="
 
 --- Resolve plugin root directory from this module's path and read an asset once at load time.
 --- Eager loading keeps `get_css()` / `get_js()` O(1) and fast-event-loop safe.
@@ -202,7 +203,7 @@ function M.get_js()
 end
 
 --- Render full HTML document wrapping a rendered Markdown fragment.
---- @param opts { title: string, body_html: string, events_url: string, fragment_url: string, etag?: string, theme?: string, sync_scroll?: boolean, mermaid_src?: string, mermaid_theme?: string, doc_path?: string }
+--- @param opts { title: string, body_html: string, events_url: string, fragment_url: string, etag?: string, theme?: string, sync_scroll?: boolean, mermaid_src?: string, mermaid_theme?: string, bundled_mermaid?: boolean, doc_path?: string }
 --- @return string
 function M.render_page(opts)
   local title = util.escape_html(opts.title or "Markdown Preview")
@@ -245,6 +246,8 @@ function M.render_page(opts)
     sync_scroll,
     '" data-mermaid-src="',
     mermaid_src_attr,
+    '" data-mermaid-integrity="',
+    opts.bundled_mermaid and BUNDLED_INTEGRITY or "",
     '" data-mermaid-theme="',
     util.escape_html(opts.mermaid_theme or "auto"),
     '" data-doc-path="',

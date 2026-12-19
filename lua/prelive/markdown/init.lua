@@ -399,6 +399,7 @@ function MarkdownService:create_provider(get_generation)
       theme = self._opts.theme,
       sync_scroll = self._opts.sync_scroll,
       mermaid_src = self._mermaid_source.url,
+      bundled_mermaid = self._mermaid_source.kind == "bundled",
       mermaid_theme = self._opts.mermaid and self._opts.mermaid.theme,
       doc_path = doc_path,
     })

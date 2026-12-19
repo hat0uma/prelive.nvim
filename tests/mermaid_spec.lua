@@ -68,6 +68,7 @@ describe("markdown Mermaid preview", function()
       mermaid_src = "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js",
     })
     assert.is_truthy(page:find('data-mermaid-theme="forest"', 1, true))
+    assert.is_truthy(page:find('data-mermaid-integrity=""', 1, true))
     assert.is_nil(page:find('<script src="https://cdn.jsdelivr.net', 1, true))
     assert.is_truthy(
       page:find('data-mermaid-src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"', 1, true)

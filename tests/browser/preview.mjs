@@ -40,6 +40,7 @@ try {
   // Capture the exact source without modifying the developer's clipboard.
   await page.evaluate(() => { navigator.clipboard.writeText = async text => { window.copied = text; }; });
   await page.getByRole("button", { name: "Source", exact: true }).click();
+  assert.match(await page.locator('script[src$="/mermaid.min.js"]').getAttribute("integrity"), /^sha256-/);
   assert.equal(await diagram.isVisible(), false);
   assert.equal(await page.locator("pre.mermaid").isVisible(), true);
   await page.getByLabel("Copy Mermaid source").click();

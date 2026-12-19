@@ -15,5 +15,5 @@
    curl -fsSL "https://cdn.jsdelivr.net/npm/mermaid@${VER}/LICENSE" -o assets/markdown/vendor/mermaid.LICENSE
    sha256sum assets/markdown/vendor/mermaid.min.js
    ```
-2. Update the `Version`, `Source URL`, `SHA-256`, and `bundled_etag` in `lua/prelive/server.lua`.
+2. Update the version, source URL and SHA-256 above, the `bundled_etag` in `lua/prelive/server.lua`, and the `BUNDLED_INTEGRITY` value in `lua/prelive/markdown/template.lua` using `sha256-` followed by the Base64 digest from `openssl dgst -sha256 -binary assets/markdown/vendor/mermaid.min.js | openssl base64 -A`.
 3. Run the test suite (`nvim --headless --clean -u NONE -c "luafile tests/runner.lua"` and `node tests/client_js_test.mjs`).
