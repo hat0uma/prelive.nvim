@@ -32,6 +32,15 @@ try {
   const diagram = page.getByRole("button", { name: "Enlarge Mermaid diagram" });
   const viewer = page.getByRole("dialog");
   const viewport = viewer.locator(".prelive-viewport");
+  // Capture the exact source without modifying the developer's clipboard.
+  await page.evaluate(() => { navigator.clipboard.writeText = async text => { window.copied = text; }; });
+  await page.getByRole("button", { name: "Source", exact: true }).click();
+  assert.equal(await diagram.isVisible(), false);
+  assert.equal(await page.locator("pre.mermaid").isVisible(), true);
+  await page.getByLabel("Copy Mermaid source").click();
+  await page.getByText("Copied!").waitFor();
+  assert.equal(await page.evaluate(() => window.copied), flow);
+  await page.getByRole("button", { name: "Diagram", exact: true }).click();
   await diagram.click();
   const width = () => viewport.locator("svg").evaluate(svg => svg.getBoundingClientRect().width);
   const initial = await width();

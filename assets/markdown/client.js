@@ -384,7 +384,7 @@
     for (let i = oldEl.attributes.length - 1; i >= 0; i--) {
       const name = oldEl.attributes[i].name;
       if (name === "open" && oldEl.tagName === "DETAILS") continue;
-      if (name === "data-mermaid-rendered" && isMermaidWrap) continue;
+      if (isMermaidWrap && (name === "data-mermaid-rendered" || name === "data-show-source")) continue;
       if (!newEl.hasAttribute(name)) oldEl.removeAttribute(name);
     }
     for (let i = 0; i < newEl.attributes.length; i++) {
@@ -424,7 +424,7 @@
 
   function morphChildren(oldParent, newParent) {
     const oldNodes = Array.from(oldParent.childNodes).filter(
-      (n) => !(n.nodeType === Node.ELEMENT_NODE && (n.classList.contains("prelive-copy-btn") || n.classList.contains("prelive-mermaid-svg") || n.classList.contains("prelive-mermaid-error")))
+      (n) => !(n.nodeType === Node.ELEMENT_NODE && (n.classList.contains("prelive-copy-btn") || n.classList.contains("prelive-diagram-tools") || n.classList.contains("prelive-mermaid-svg") || n.classList.contains("prelive-mermaid-error")))
     );
     const newNodes = Array.from(newParent.childNodes);
     const maxLen = Math.max(oldNodes.length, newNodes.length);
@@ -692,38 +692,59 @@
     ta.remove();
   }
 
+  function copyButton(label, readText) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.textContent = "Copy";
+    btn.setAttribute("aria-label", label);
+    let resetTimer;
+    btn.addEventListener("click", async () => {
+      try {
+        await copyText(readText());
+        btn.textContent = "Copied!";
+        btn.dataset.copied = "true";
+      } catch (_err) {
+        btn.textContent = "Failed";
+        delete btn.dataset.copied;
+      }
+      clearTimeout(resetTimer);
+      resetTimer = setTimeout(() => {
+        btn.textContent = "Copy";
+        delete btn.dataset.copied;
+      }, 1500);
+    });
+    return btn;
+  }
+
+  function addDiagramTools(pre) {
+    const wrap = pre.parentNode;
+    if (!wrap.classList.contains("prelive-mermaid") || wrap.querySelector(".prelive-diagram-tools")) return;
+    // Keep controls outside the pre so they never become part of the diagram text.
+    const tools = document.createElement("div");
+    tools.className = "prelive-diagram-tools";
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.textContent = "Source";
+    toggle.className = "prelive-source-toggle";
+    toggle.onclick = () => {
+      const show = wrap.dataset.showSource !== "true";
+      wrap.dataset.showSource = String(show);
+      toggle.textContent = show ? "Diagram" : "Source";
+    };
+    tools.appendChild(toggle);
+    tools.appendChild(copyButton("Copy Mermaid source", () => pre.textContent));
+    wrap.insertBefore(tools, pre);
+  }
+
   function enhanceCodeBlocks() {
-    const blocks = container.querySelectorAll("pre");
-    for (let i = 0; i < blocks.length; i++) {
-      const pre = blocks[i];
-      if (pre.classList.contains("mermaid") || pre.querySelector(".prelive-copy-btn")) continue;
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "prelive-copy-btn";
-      btn.textContent = "Copy";
-      btn.setAttribute("aria-label", "Copy code");
-      let resetTimer = 0;
-      btn.addEventListener("click", async () => {
-        const codeEl = pre.querySelector("code");
-        const text = codeEl ? codeEl.textContent || "" : "";
-        try {
-          await copyText(text);
-          btn.textContent = "Copied!";
-          btn.dataset.copied = "true";
-          if (resetTimer) clearTimeout(resetTimer);
-          resetTimer = setTimeout(() => {
-            btn.textContent = "Copy";
-            delete btn.dataset.copied;
-          }, 1500);
-        } catch (_err) {
-          btn.textContent = "Failed";
-          if (resetTimer) clearTimeout(resetTimer);
-          resetTimer = setTimeout(() => {
-            btn.textContent = "Copy";
-          }, 1500);
-        }
-      });
-      pre.appendChild(btn);
+    for (const pre of container.querySelectorAll("pre")) {
+      if (pre.classList.contains("mermaid")) {
+        addDiagramTools(pre);
+      } else if (!pre.querySelector(".prelive-copy-btn")) {
+        const btn = copyButton("Copy code", () => pre.querySelector("code")?.textContent || "");
+        btn.className = "prelive-copy-btn";
+        pre.appendChild(btn);
+      }
     }
   }
 
