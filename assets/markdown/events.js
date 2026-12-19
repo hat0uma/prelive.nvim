@@ -81,6 +81,7 @@ function startEvents(root, container, config, scroll, viewer, refresh) {
         clearMissing();
         const anchor = captureScrollAnchor();
         morphChildren(container, nextRoot);
+        scroll.invalidate();
         viewer.closeStaleViewer();
         if (nextEtag) lastEtag = nextEtag;
         refresh();

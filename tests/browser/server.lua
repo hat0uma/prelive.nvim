@@ -7,7 +7,12 @@ local function requested(name)
   local path = vim.fs.joinpath(dir, name)
   return vim.fn.filereadable(path) == 1 and vim.fn.delete(path) == 0
 end
-vim.wait(90000, function()
+local duration = tonumber(vim.env.PRELIVE_STRESS_SECONDS) or 0
+vim.wait(90000 + 1000 * duration, function()
+  if requested("sample") then
+    collectgarbage("collect")
+    vim.fn.writefile({ tostring(math.floor(collectgarbage("count"))) }, vim.fs.joinpath(dir, "heap"))
+  end
   if requested("edit") then
     vim.cmd("edit " .. vim.fn.fnameescape(vim.fs.joinpath(dir, "site", "preview.md")))
     vim.api.nvim_buf_set_lines(0, 0, -1, false, { "# Unsaved" })

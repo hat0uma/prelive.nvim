@@ -300,3 +300,5 @@ npx --prefix tests/browser --no-install playwright-core install firefox webkit
 node tests/browser/preview.mjs firefox
 node tests/browser/preview.mjs webkit
 ```
+
+The Chrome run includes a rapid-edit test with 51 diagrams and 1,000 paragraphs. Set `PRELIVE_STRESS_SECONDS=300` before running it to sample the JavaScript and Lua heaps after garbage collection for five minutes. These measurements exclude native memory and GPU allocations.

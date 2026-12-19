@@ -32,15 +32,21 @@ function createScrollSync(container, config) {
   let cursorRafId = 0;
   let lastActiveEl = null;
   let flashTimerId = 0;
+  let sourceIndex = null;
+
+  function buildSourceIndex() {
+    const entries = [];
+    for (const el of container.querySelectorAll("[data-source-line]")) {
+      const line = Number(el.getAttribute("data-source-line"));
+      if (Number.isFinite(line)) entries.push({ line, el });
+    }
+    return entries;
+  }
 
   function scrollToSourceLine(targetLine) {
     if (!config.syncScroll || !Number.isFinite(targetLine) || targetLine < 1) return;
-    const nodes = container.querySelectorAll("[data-source-line]");
-    const entries = [];
-    for (let i = 0; i < nodes.length; i++) {
-      const n = Number(nodes[i].getAttribute("data-source-line"));
-      if (Number.isFinite(n)) entries.push({ line: n, el: nodes[i] });
-    }
+    if (!sourceIndex) sourceIndex = buildSourceIndex();
+    const entries = sourceIndex;
     if (entries.length === 0) return;
 
     let lo = 0, hi = entries.length - 1, idx = 0;
@@ -87,5 +93,8 @@ function createScrollSync(container, config) {
     });
   }
 
-  return { captureScrollAnchor, restoreScrollAnchor, scheduleCursorSync };
+  return {
+    captureScrollAnchor, restoreScrollAnchor, scheduleCursorSync,
+    invalidate() { sourceIndex = null; },
+  };
 }

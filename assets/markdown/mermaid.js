@@ -112,7 +112,9 @@ function createDiagramRenderer(root, container, config, darkSchemeQuery, viewer)
         }
       }
 
+      let lastYield = Date.now();
       for (let i = 0; i < currentBlocks.length; i++) {
+        if (pendingMermaidRender) break;
         const wrap = currentBlocks[i];
         const pre = wrap.querySelector("pre.mermaid");
         if (!pre) continue;
@@ -137,6 +139,13 @@ function createDiagramRenderer(root, container, config, darkSchemeQuery, viewer)
         const prevErr = wrap.querySelector(".prelive-mermaid-error");
         if (prevErr) prevErr.remove();
 
+        // Rendering many diagrams in one microtask chain can starve SSE and paints.
+        if (Date.now() - lastYield >= 16) {
+          await new Promise(resolve => setTimeout(resolve, 0));
+          lastYield = Date.now();
+          if (pendingMermaidRender) break;
+        }
+        if (!wrap.isConnected) continue;
         try {
           mermaidSeq += 1;
           const id = `prelive-mermaid-${mermaidSeq}`;

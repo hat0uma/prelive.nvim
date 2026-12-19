@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { chromium, firefox, webkit } from "playwright-core";
+import { stressPreview } from "./stress.mjs";
 
 const engine = process.argv[2] || "chrome";
 const browsers = { chrome: chromium, firefox, webkit };
@@ -127,6 +128,7 @@ try {
   fs.writeFileSync(file, block("First") + block("Alpha") + block("Beta"));
   await page.locator(".prelive-mermaid-svg").nth(2).waitFor({ state: "attached" });
   assert.deepEqual(await page.locator("pre.mermaid:visible").allTextContents(), ["graph LR\n A[Beta] --> B"]);
+  if (engine === "chrome") await stressPreview(page, file, block);
   assert.deepEqual(errors, []);
   console.log(engine, "browser preview checks passed");
 } finally {
